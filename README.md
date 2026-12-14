@@ -22,7 +22,8 @@ kernels; it makes the mature `gfx1151` engine load and run *this* checkpoint
 correctly and gives it production startup/shutdown, preflight and validation
 tooling.
 
-> **Status:** implementation and static validation are complete. Runtime
+> **Status:** implementation, static validation and the gfx1151 build are
+> complete (binary `bin/gufo`, 0.42.0-deepriver). Runtime
 > validation (loading, inference, DSpark, vision, long context, API) has **not**
 > been performed and must not be claimed. See
 > [docs/VALIDATION.md](docs/VALIDATION.md) and the status table below.
@@ -147,7 +148,7 @@ Build output lives in `build/` and `bin/`; logs, cache and PID/identity files in
 | Native tool calls (DSML) | yes (upstream) | template ↔ parser match | **no** |
 | 1M context | native config | KV accounting computed | **no** |
 | OpenAI + Anthropic API | yes (upstream) | documented endpoints | **no** |
-| Build for gfx1151 | scripted, deps prepared | CMake configure passes | binary not built |
+| Build for gfx1151 | yes | binary built + verified (`--version`, `ldd`, gfx1151 objects) | server not started |
 
 "Runtime validated: no" means exactly that. No tokens have been generated on
 this checkpoint; no tokens/s figure is claimed anywhere in this repository.

@@ -30,16 +30,22 @@ the 1214 checkpoint exists yet.
 | A15 | start/stop lifecycle (with a stub process) | `start.sh`/`stop.sh` | pass |
 | A16 | Coexistence gate with ComfyUI running | `start.sh --dry-run` | blocks correctly |
 | A17 | CMake configure for gfx1151 with patched tree | `scripts/build.sh` (configure) | pass |
-| A18 | Full compile + `bin/gufo` | `scripts/build.sh` | **not run** (awaiting explicit approval) |
+| A18 | Full compile + `bin/gufo` | `scripts/build-watch.sh` | pass (0.42.0-deepriver, 455 MB) |
+| A19 | Binary checks: `--version`, `ldd`, gfx1151 code objects, provider symbols | `bin/gufo --version`, `ldd`, `strings`, `nm` | pass |
+| A20 | Preflight with the validation config | `start.sh --dry-run --allow-coexist` | pass (32K, 1 session, 32 GiB cache) |
 
 Evidence for A15/A16: the stub launch recorded a PID, `stop.sh --status` found
 it, `--dry-run` refused beside ComfyUI with exit 6, and a second start refused
 with the running PID. No model was involved.
 
-The one open Phase A item is the compile (A18): configure already succeeds with
-the project-local sysroot, but compiling the tree while ComfyUI holds tens of GiB
-of GTT is a CPU/memory-heavy step that must be run when the machine is idle or
-with explicit approval.
+Phase A is complete. The compile ran under `scripts/build-watch.sh`: 2 jobs
+initially, raised to 4 while `/proc/pressure/memory` stayed at 0 and
+`MemAvailable` above 100 GiB, all under `nice 19`/`ionice idle`; ComfyUI was
+never touched. The binary was verified with `--version`, `ldd` (no missing
+libraries), gfx1151 code-object strings and provider symbols, and the full
+preflight passes with `config/deepriver.validation.env`.
+
+Nothing in Phase B has been executed, and it still requires explicit approval.
 
 ---
 

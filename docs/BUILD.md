@@ -97,6 +97,30 @@ The build finishes with `gufo --version`, an `ldd` check for unresolved
 libraries, and `build/BUILD-INFO` recording host, ROCm path, HIP arch, jobs and
 the upstream commit.
 
+### Build result (this machine)
+
+```
+version     gufo 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)
+binary      bin/gufo, 455,238,424 bytes (RelWithDebInfo, not stripped)
+sha256      8adcfc77f85be9f326760d9be27ba7d9c2afde33533e3b5a7f78341f49fd669d
+arch        102 gfx1151 code-object strings, RUNPATH -> deps/sysroot
+targets     293; compiled at 2 then 4 jobs, nice 19 / ionice idle
+warnings    upstream only (-Wsign-compare, -Wmissing-field-initializers)
+runtime     never started; no model loaded
+```
+
+Two link-time traps were fixed while getting there, and are worth knowing:
+
+* the sysroot must contain the **runtime** libraries as well as the `-dev`
+  symlinks (`libicu78`, `libwebp7`, `libopus0`, `libxrt2`), otherwise CMake's
+  `find_library` stats a dangling symlink and silently falls back to the static
+  `.a` (which then misses `icudt78_dat`);
+* after adding them, CMake must be re-run with `-U 'ICU_*'` so the cached
+  static paths are discarded.
+
+`bootstrap-deps.sh` now installs the full set and records it in
+`deps/packages.txt`.
+
 ---
 
 ## 3. Pinning and patch workflow

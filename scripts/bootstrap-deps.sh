@@ -21,8 +21,10 @@ have_all() {
     present xrt/xrt_bo.h
 }
 
-if have_all; then
-  echo "dependencies: ICU, libwebp, opus and XRT headers present"
+STAMP="$DEPS/packages.txt"
+PACKAGES_LINE="libicu-dev libicu78 libwebp-dev libwebp7 libsharpyuv-dev libxrt-dev libxrt2 libopus-dev libopus0"
+if have_all && [[ -f "$STAMP" && "$(cat "$STAMP")" == "$PACKAGES_LINE" ]]; then
+  echo "dependencies: sysroot already holds $PACKAGES_LINE"
   "$PROJECT_DIR/scripts/write-deps-env.sh"
   exit 0
 fi
@@ -33,7 +35,7 @@ command -v dpkg-deb >/dev/null || { echo "bootstrap-deps: dpkg-deb is required" 
 mkdir -p "$DEBS" "$SYSROOT"
 cd "$DEBS"
 
-packages=(libicu-dev libwebp-dev libsharpyuv-dev libxrt-dev libxrt2 libopus-dev)
+packages=(libicu-dev libicu78 libwebp-dev libwebp7 libsharpyuv-dev libxrt-dev libxrt2 libopus-dev libopus0)
 if [[ "${DEEPRIVER_EXTRA_DEPS:-0}" == 1 ]]; then
   packages+=(libopus-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev)
 fi
@@ -59,5 +61,6 @@ find "$SYSROOT" -name '*.pc' -print0 | while IFS= read -r -d '' pc; do
   sed -i -E "s|^prefix[[:space:]]*=[[:space:]]*/usr/?[[:space:]]*$|prefix=$SYSROOT/usr|" "$pc"
 done
 
+printf '%s\n' "$PACKAGES_LINE" >"$STAMP"
 "$PROJECT_DIR/scripts/write-deps-env.sh"
 echo "dependencies ready in $SYSROOT (build-only; the system was not modified)"
