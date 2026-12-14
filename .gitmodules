@@ -1,0 +1,3 @@
+[submodule "vendor/gufo"]
+	path = vendor/gufo
+	url = https://github.com/gufo-org/gufo.git
