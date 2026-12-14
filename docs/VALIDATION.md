@@ -29,15 +29,17 @@ the 1214 checkpoint exists yet.
 | A14 | Memory budget arithmetic | `tools/memory_budget.py` | pass |
 | A15 | start/stop lifecycle (with a stub process) | `start.sh`/`stop.sh` | pass |
 | A16 | Coexistence gate with ComfyUI running | `start.sh --dry-run` | blocks correctly |
-| A17 | Full gfx1151 build | `scripts/build.sh` | **not run** (headers missing) |
+| A17 | CMake configure for gfx1151 with patched tree | `scripts/build.sh` (configure) | pass |
+| A18 | Full compile + `bin/gufo` | `scripts/build.sh` | **not run** (awaiting explicit approval) |
 
 Evidence for A15/A16: the stub launch recorded a PID, `stop.sh --status` found
 it, `--dry-run` refused beside ComfyUI with exit 6, and a second start refused
 with the running PID. No model was involved.
 
-The one open Phase A item is the build (A17). `scripts/bootstrap-deps.sh`
-prepares the headers without sudo; the build itself is a CPU-heavy step to run
-when ComfyUI is idle.
+The one open Phase A item is the compile (A18): configure already succeeds with
+the project-local sysroot, but compiling the tree while ComfyUI holds tens of GiB
+of GTT is a CPU/memory-heavy step that must be run when the machine is idle or
+with explicit approval.
 
 ---
 

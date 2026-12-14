@@ -1,34 +1,7 @@
-From 9c6bb12606c80af6eb04bcd95be1ac080c24084c Mon Sep 17 00:00:00 2001
-From: DeepRiver <deepriver@localhost>
-Date: Mon, 14 Dec 2026 22:50:03 +0000
-Subject: [PATCH] feat(deepseek41): discover the Engram shard from tensor names
-
-AtomicChat's DeepSeek-V4.1-Flash-1214 build stores the Engram table in
-shard 3 of 7; the loader assumed it was the last shard. Probing only GGUF
-headers, find the single table-only shard holding
-per_layer_token_embd.weight, exclude it from the resident backbone, and
-reject ambiguous or inconsistent splits instead of guessing.
-
-Adds runtime/shard_layout.{h,cpp}, a dependency-free unit with regression
-tests for engram-last, engram-middle, missing/duplicate tables, split and
-tensor-count mismatches, and unsupported row types.
----
- src/models/deepseek41flash/extension.cmake    |   3 +
- .../deepseek41flash/runtime/model_data.cpp    |  52 +-
- .../runtime/model_data_internal.h             |   5 +-
- .../deepseek41flash/runtime/shard_layout.cpp  | 461 ++++++++++++++++++
- .../deepseek41flash/runtime/shard_layout.h    |  81 +++
- .../tests/shard_layout_test.cpp               | 326 +++++++++++++
- 6 files changed, 906 insertions(+), 22 deletions(-)
- create mode 100644 src/models/deepseek41flash/runtime/shard_layout.cpp
- create mode 100644 src/models/deepseek41flash/runtime/shard_layout.h
- create mode 100644 src/models/deepseek41flash/tests/shard_layout_test.cpp
-
-diff --git a/src/models/deepseek41flash/extension.cmake b/src/models/deepseek41flash/extension.cmake
-index 1550c0a..347750a 100644
---- a/src/models/deepseek41flash/extension.cmake
-+++ b/src/models/deepseek41flash/extension.cmake
-@@ -67,6 +67,7 @@ gufo_extension_target(
+diff -ruN a/src/models/deepseek41flash/extension.cmake b/src/models/deepseek41flash/extension.cmake
+--- a/src/models/deepseek41flash/extension.cmake	2026-12-14 23:00:42.114427123 +0000
++++ b/src/models/deepseek41flash/extension.cmake	2026-12-14 22:50:06.565314060 +0000
+@@ -67,6 +67,7 @@
      runtime/expert_store.cpp
      runtime/model_data.cpp
      runtime/sampling.cpp
@@ -36,7 +9,7 @@ index 1550c0a..347750a 100644
      runtime/tokenizer.cpp
      runtime/v41_decode.cpp
      runtime/v41_dspark.cpp
-@@ -175,6 +176,8 @@ _deepseek41flash_test(vision_prompt "cpu;vision"
+@@ -175,6 +176,8 @@
    LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash)
  _deepseek41flash_test(gguf_loader "cpu;gguf"
    LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
@@ -45,10 +18,27 @@ index 1550c0a..347750a 100644
  _deepseek41flash_test(tokenizer "cpu;tokenization"
    LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
  _deepseek41flash_test(checkpoint_size "cpu;cache"
-diff --git a/src/models/deepseek41flash/runtime/model_data.cpp b/src/models/deepseek41flash/runtime/model_data.cpp
-index e96bf23..6878b7d 100644
---- a/src/models/deepseek41flash/runtime/model_data.cpp
-+++ b/src/models/deepseek41flash/runtime/model_data.cpp
+diff -ruN a/src/models/deepseek41flash/extension.json b/src/models/deepseek41flash/extension.json
+--- a/src/models/deepseek41flash/extension.json	2026-12-14 23:00:42.114427123 +0000
++++ b/src/models/deepseek41flash/extension.json	2026-12-14 23:00:54.822794314 +0000
+@@ -161,6 +161,14 @@
+       ],
+       "role": "test"
+     },
++    "deepseek41flash_shard_layout_test": {
++      "requires": [
++        "testing",
++        "hip",
++        "linux"
++      ],
++      "role": "test"
++    },
+     "deepseek41flash_tokenizer_test": {
+       "requires": [
+         "testing",
+diff -ruN a/src/models/deepseek41flash/runtime/model_data.cpp b/src/models/deepseek41flash/runtime/model_data.cpp
+--- a/src/models/deepseek41flash/runtime/model_data.cpp	2026-12-14 23:00:42.115427152 +0000
++++ b/src/models/deepseek41flash/runtime/model_data.cpp	2026-12-14 22:50:06.565314060 +0000
 @@ -32,6 +32,7 @@
  #include "model.h"
  #include "model_data_internal.h"
@@ -57,7 +47,7 @@ index e96bf23..6878b7d 100644
  #include "v41_dspark.h"
  #include <gufo/ext/host.hpp>
  #include <gufo/ext/mapped_prefetch.hpp>
-@@ -1701,11 +1702,14 @@ static void warn_free_cma(void) {
+@@ -1701,11 +1702,14 @@
   */
  
  static void engram_open(ds41_engram_tables* e, const ds41_weights* w,
@@ -74,7 +64,7 @@ index e96bf23..6878b7d 100644
    if (m->n_tensors != 1 ||
        required_u32(m, "split.tensors.count") !=
            required_u32(backbone, "split.tensors.count")) {
-@@ -1716,19 +1720,17 @@ static void engram_open(ds41_engram_tables* e, const ds41_weights* w,
+@@ -1716,19 +1720,17 @@
    int64_t rows = 0;
    for (int64_t n : w->engram_head_vocab)
      rows += n;
@@ -100,7 +90,7 @@ index e96bf23..6878b7d 100644
    ds41_tensor* t = required_tensor(m, "per_layer_token_embd.weight");
    tensor_expect_dims(t, 2, DS41_ENGRAM_HEAD_DIM, (uint64_t)rows, 0);
    if (t->type != DS41_TENSOR_IQ4_NL && t->type != DS41_TENSOR_Q5_K &&
-@@ -1864,29 +1866,39 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
+@@ -1864,29 +1866,39 @@
      e->weights =
          static_cast<ds41_weights*>(ds41_xcalloc(1, sizeof(ds41_weights)));
  
@@ -150,11 +140,10 @@ index e96bf23..6878b7d 100644
            (double)model_resident_bytes(&e->engram->file) / 1073741824.0,
            e->engram->row_bytes);
      }
-diff --git a/src/models/deepseek41flash/runtime/model_data_internal.h b/src/models/deepseek41flash/runtime/model_data_internal.h
-index e9b8ba1..0529593 100644
---- a/src/models/deepseek41flash/runtime/model_data_internal.h
-+++ b/src/models/deepseek41flash/runtime/model_data_internal.h
-@@ -192,8 +192,9 @@ struct ds41_weights {
+diff -ruN a/src/models/deepseek41flash/runtime/model_data_internal.h b/src/models/deepseek41flash/runtime/model_data_internal.h
+--- a/src/models/deepseek41flash/runtime/model_data_internal.h	2026-12-14 23:00:42.115427152 +0000
++++ b/src/models/deepseek41flash/runtime/model_data_internal.h	2026-12-14 22:50:06.565363332 +0000
+@@ -192,8 +192,9 @@
    int64_t engram_multipliers[DS41_N_ENGRAM_LAYER * DS41_ENGRAM_MAX_NGRAM];
  };
  
@@ -166,11 +155,9 @@ index e9b8ba1..0529593 100644
  struct ds41_engram_tables {
    ds41_model file;
    const ds41_tensor* table;
-diff --git a/src/models/deepseek41flash/runtime/shard_layout.cpp b/src/models/deepseek41flash/runtime/shard_layout.cpp
-new file mode 100644
-index 0000000..365078e
---- /dev/null
-+++ b/src/models/deepseek41flash/runtime/shard_layout.cpp
+diff -ruN a/src/models/deepseek41flash/runtime/shard_layout.cpp b/src/models/deepseek41flash/runtime/shard_layout.cpp
+--- a/src/models/deepseek41flash/runtime/shard_layout.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/src/models/deepseek41flash/runtime/shard_layout.cpp	2026-12-14 22:50:06.565374614 +0000
 @@ -0,0 +1,461 @@
 +/* DeepRiver: content-based GGUF shard layout discovery. See shard_layout.h. */
 +
@@ -633,11 +620,9 @@ index 0000000..365078e
 +}
 +
 +}  // namespace deepriver
-diff --git a/src/models/deepseek41flash/runtime/shard_layout.h b/src/models/deepseek41flash/runtime/shard_layout.h
-new file mode 100644
-index 0000000..e6bcd0e
---- /dev/null
-+++ b/src/models/deepseek41flash/runtime/shard_layout.h
+diff -ruN a/src/models/deepseek41flash/runtime/shard_layout.h b/src/models/deepseek41flash/runtime/shard_layout.h
+--- a/src/models/deepseek41flash/runtime/shard_layout.h	1970-01-01 00:00:00.000000000 +0000
++++ b/src/models/deepseek41flash/runtime/shard_layout.h	2026-12-14 22:50:06.565385023 +0000
 @@ -0,0 +1,81 @@
 +/* DeepRiver: content-based GGUF shard layout discovery.
 + *
@@ -720,11 +705,9 @@ index 0000000..e6bcd0e
 +}  // namespace deepriver
 +
 +#endif  // DEEPRIVER_RUNTIME_SHARD_LAYOUT_H_
-diff --git a/src/models/deepseek41flash/tests/shard_layout_test.cpp b/src/models/deepseek41flash/tests/shard_layout_test.cpp
-new file mode 100644
-index 0000000..f77501a
---- /dev/null
-+++ b/src/models/deepseek41flash/tests/shard_layout_test.cpp
+diff -ruN a/src/models/deepseek41flash/tests/shard_layout_test.cpp b/src/models/deepseek41flash/tests/shard_layout_test.cpp
+--- a/src/models/deepseek41flash/tests/shard_layout_test.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/src/models/deepseek41flash/tests/shard_layout_test.cpp	2026-12-14 22:50:06.565385023 +0000
 @@ -0,0 +1,326 @@
 +// DeepRiver GGUF shard-layout discovery: regression tests for the Engram
 +// table position. Builds tiny synthetic GGUFs and checks that discovery finds
@@ -1052,6 +1035,3 @@ index 0000000..f77501a
 +  std::printf("shard_layout: all tests passed\n");
 +  return 0;
 +}
--- 
-2.53.0
-

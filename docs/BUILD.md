@@ -4,10 +4,10 @@ DeepRiver builds upstream Gufo (pinned) patched by `patches/`, for `gfx1151`,
 with only the `deepseek41flash` model extension enabled. The build is isolated
 in `build/`; nothing is installed system-wide.
 
-> This session did **not** run the full build: the host is missing ICU and
-> libwebp development headers, and compiling a 300-file HIP tree while ComfyUI
-> works was not authorised. `scripts/bootstrap-deps.sh` prepares the headers
-> locally so the build can be run when the machine is idle.
+> CMake configuration against the pinned tree **passes** with the project-local
+> dependencies (verified in this session). The full compile was **not** run:
+> compiling the tree while ComfyUI holds tens of GiB of GTT was not authorised.
+> Run `scripts/build.sh` when the machine is idle.
 
 ---
 
@@ -24,13 +24,23 @@ Already present on this machine:
 | CMake / Ninja | 4.2.3 / present |
 | Rust | rustup toolchain 1.98.1 (no default set) |
 | ICU / libwebp runtime | present |
-| ICU / libwebp **headers** | **missing** |
+| ICU / libwebp / opus / XRT **headers** | **missing** (prepared in `deps/`) |
 | OpenSSL, uuid headers | present |
 
-`scripts/bootstrap-deps.sh` downloads the matching `libicu-dev` and
-`libwebp-dev` packages with `apt-get download` (no sudo) and unpacks them under
-`deps/sysroot`, rewriting their pkg-config prefixes. `scripts/write-deps-env.sh`
+`scripts/bootstrap-deps.sh` downloads the matching packages with
+`apt-get download` (no sudo) and unpacks them under `deps/sysroot`, rewriting
+their pkg-config prefixes:
+
+```
+libicu-dev libwebp-dev libsharpyuv-dev libxrt-dev libxrt2 libopus-dev
+```
+
+XRT comes from Ubuntu's `libxrt-dev`/`libxrt2`; Gufo builds its NPU module
+against it, and only loads that module on first NPU use (this project runs on
+the GPU). `scripts/write-deps-env.sh`
 generates `deps/env.sh`, used **only** at build time.
+
+The prepared sysroot is ~20 MB of packages; nothing is installed system-wide.
 
 If you prefer a system-wide install instead:
 

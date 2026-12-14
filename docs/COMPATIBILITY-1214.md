@@ -268,9 +268,10 @@ at 1M. The 128-row sliding window ring is per decoder, not per token.
    functional behaviour at 128K/1M is unmeasured.
 5. **Tool calling.** Template and parser agree on syntax; multi-turn agentic
    reliability is unmeasured.
-6. **Build.** The gfx1151 build has not been produced in this session (missing
-   development headers on the host; `scripts/bootstrap-deps.sh` prepares them
-   without touching the system).
+6. **Build.** CMake configures for gfx1151 against the patched tree with the
+   project-local dependencies, but the binary has not been compiled in this
+   session; the compile is a CPU/memory-heavy step to run when the machine is
+   idle.
 
 None of these risks is hidden behind a placeholder: the affected features are
 off by default, and the validation programme exercises them in order.

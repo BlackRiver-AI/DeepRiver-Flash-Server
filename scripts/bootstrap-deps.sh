@@ -14,11 +14,15 @@ DEPS="$PROJECT_DIR/deps"
 SYSROOT="$DEPS/sysroot"
 DEBS="$DEPS/debs"
 
-have_icu() { [[ -f /usr/include/unicode/ucnv.h ]] || [[ -f "$SYSROOT/usr/include/unicode/ucnv.h" ]]; }
-have_webp() { [[ -f /usr/include/webp/decode.h ]] || [[ -f "$SYSROOT/usr/include/webp/decode.h" ]]; }
+present() { [[ -f "/usr/include/$1" ]] || [[ -f "$SYSROOT/usr/include/$1" ]]; }
 
-if have_icu && have_webp; then
-  echo "dependencies: ICU and libwebp headers present"
+have_all() {
+  present unicode/ucnv.h && present webp/decode.h && present opus/opus.h &&
+    present xrt/xrt_bo.h
+}
+
+if have_all; then
+  echo "dependencies: ICU, libwebp, opus and XRT headers present"
   "$PROJECT_DIR/scripts/write-deps-env.sh"
   exit 0
 fi
@@ -29,7 +33,7 @@ command -v dpkg-deb >/dev/null || { echo "bootstrap-deps: dpkg-deb is required" 
 mkdir -p "$DEBS" "$SYSROOT"
 cd "$DEBS"
 
-packages=(libicu-dev libwebp-dev)
+packages=(libicu-dev libwebp-dev libsharpyuv-dev libxrt-dev libxrt2 libopus-dev)
 if [[ "${DEEPRIVER_EXTRA_DEPS:-0}" == 1 ]]; then
   packages+=(libopus-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev)
 fi
@@ -42,15 +46,17 @@ for pkg in "${packages[@]}"; do
   fi
 done
 
-for deb in "${packages[@]}"_*.deb; do
-  [[ -e "$deb" ]] || continue
-  echo "unpacking $deb"
-  dpkg-deb -x "$deb" "$SYSROOT"
+for pkg in "${packages[@]}"; do
+  for deb in "${pkg}"_*.deb; do
+    [[ -e "$deb" ]] || continue
+    echo "unpacking $deb"
+    dpkg-deb -x "$deb" "$SYSROOT"
+  done
 done
 
 # Point the unpacked pkg-config files at the sysroot, not at /usr.
 find "$SYSROOT" -name '*.pc' -print0 | while IFS= read -r -d '' pc; do
-  sed -i "s|^prefix=/usr\{0,1\}$|prefix=$SYSROOT/usr|" "$pc"
+  sed -i -E "s|^prefix[[:space:]]*=[[:space:]]*/usr/?[[:space:]]*$|prefix=$SYSROOT/usr|" "$pc"
 done
 
 "$PROJECT_DIR/scripts/write-deps-env.sh"

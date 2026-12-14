@@ -45,7 +45,7 @@ done
 python3 - "$OUT/.deepriver-source.json" "$actual" "${applied[@]}" <<'PY'
 import hashlib, json, pathlib, sys, time
 out, commit, *patches = sys.argv[1:]
-root = pathlib.Path(out).parent.parent
+root = pathlib.Path(out).resolve().parents[2]
 entries = []
 for name in patches:
     data = (root / "patches" / name).read_bytes()

@@ -141,7 +141,7 @@ Build output lives in `build/` and `bin/`; logs, cache and PID/identity files in
 | Native tool calls (DSML) | yes (upstream) | template ↔ parser match | **no** |
 | 1M context | native config | KV accounting computed | **no** |
 | OpenAI + Anthropic API | yes (upstream) | documented endpoints | **no** |
-| Build for gfx1151 | scripted | not built here | **no** |
+| Build for gfx1151 | scripted, deps prepared | CMake configure passes | binary not built |
 
 "Runtime validated: no" means exactly that. No tokens have been generated on
 this checkpoint; no tokens/s figure is claimed anywhere in this repository.
