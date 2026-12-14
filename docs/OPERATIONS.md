@@ -24,7 +24,7 @@ modified, tuned or killed.
 | `CONTEXT` | `32768` | tokens per request (native max 1048576) |
 | `SESSIONS` | `1` | concurrent requests |
 | `PREFILL_BATCH` | `2048` | memory planning only (engine default) |
-| `MEMORY_PROFILE` | `safe` | `safe`/`balanced`/`maximum` |
+| `MEMORY_PROFILE` | `safe` | `safe`/`balanced`/`performance`/`maximum` (proposed ceilings, resolved against live memory) |
 | `EXPERT_CACHE_BYTES` | empty | explicit cache size (checked) |
 | `STREAM_EXPERTS` | `1` | stream routed experts |
 | `ALLOW_COEXIST` | `0` | allow starting beside other GPU work |
@@ -44,7 +44,20 @@ Overrides can also come from the environment (it wins over the file).
 
 ---
 
-## 2. start.sh
+## 2. Initial validation configuration
+
+`config/deepriver.validation.env` layers over `config/deepriver.env` and pins
+the first-run shape: 32K context, one session, streamed experts, `safe` profile,
+DSpark off, vision off, disk prompt cache, loopback only.
+
+```sh
+./start.sh --dry-run --config config/deepriver.validation.env
+./start.sh --config config/deepriver.validation.env --wait
+```
+
+Change one axis per validation stage (see `docs/VALIDATION.md`).
+
+## 3. start.sh
 
 ```
 ./start.sh --dry-run      # all checks + effective config, nothing loaded
@@ -73,7 +86,7 @@ writes `logs/deepriver-<stamp>.log` (symlinked as `logs/deepriver.log`),
 binary, host/port, log). If the process dies within 5 s the tail of the log is
 printed and the start fails.
 
-## 3. stop.sh
+## 4. stop.sh
 
 ```
 ./stop.sh --status        # is the tracked instance running?
@@ -89,7 +102,7 @@ the process it found. It never uses `killall`, `pkill` or a group kill.
 Graceful shutdown lets prompt-cache writes finish and releases GPU memory and
 model mappings before the process exits.
 
-## 4. API
+## 5. API
 
 With the defaults:
 
@@ -116,14 +129,14 @@ curl -sS http://127.0.0.1:8091/v1/chat/completions \
 
 `examples/` has ready-to-run variants (streaming, tools, image, Anthropic).
 
-## 5. OpenCode
+## 6. OpenCode
 
 `examples/opencode.json` is an **example only**; it does not touch your current
 OpenCode configuration. Copy it into your own config (or merge the provider)
 when the server is validated. It uses an OpenAI-compatible provider pointing at
 `http://127.0.0.1:8091/v1`, model `blackriver-deepriver-flash-1214`.
 
-## 6. Logs and metrics
+## 7. Logs and metrics
 
 * Server log: `logs/deepriver.log`. Startup prints the discovered shard layout
   (`GGUF layout: 7 shards, Engram table in shard 3 of 7`), backbone size, Engram
@@ -133,7 +146,7 @@ when the server is validated. It uses an OpenAI-compatible provider pointing at
 * `run/preflight.json` keeps the last preflight report (files, layout,
   compatibility, memory plan, workloads).
 
-## 7. Coexistence and safety
+## 8. Coexistence and safety
 
 * Default bind is loopback. Do not expose the port without reading
   upstream's exposure guidance: anyone who can reach it can use the model.
@@ -141,9 +154,14 @@ when the server is validated. It uses an OpenAI-compatible provider pointing at
   pass `--allow-coexist`. DeepRiver never stops, restarts or reconfigures the
   other workload.
 * The `safe` profile leaves at least 16 GiB (or 12 % of RAM) free.
-* `maximum` prints a warning and should only be used on a dedicated machine.
+* `performance` proposes 85 GiB of cache and 6 GiB headroom; `maximum` has no
+  cap and computes from live memory with 4 GiB headroom. Neither is permission
+  to allocate: the resolved value is printed before launch and checked again by
+  the engine.
+* No profile prunes experts or lowers Engram precision; they only change how
+  much of the 123 GiB expert set is resident.
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Symptom | Check |
 | --- | --- |

@@ -101,6 +101,12 @@ scripts/build.sh               # gfx1151 release build -> bin/gufo
 ./stop.sh
 ```
 
+For the first authorised run use the pinned validation shape:
+
+```sh
+./start.sh --config config/deepriver.validation.env --wait
+```
+
 `start.sh --yes` is the non-interactive form. There is no auto-tuning, no
 automatic process killing and no public binding by default.
 
@@ -114,7 +120,7 @@ config/model-manifest.json   pinned revision, sizes, SHA-256
 patches/                     the DeepRiver patch series
 vendor/gufo/                 pinned upstream checkout (read-only)
 vendor/UPSTREAM              commit, version, license, references
-scripts/                     deps, prepare, build, loader tests
+scripts/                     deps, prepare, build, guarded build, loader tests
 tools/                       GGUF inspector, compat check, mem budget, preflight
 start.sh / stop.sh           the only entry points that load/stop a model
 docs/                        architecture, compatibility, memory, validation
@@ -150,11 +156,14 @@ this checkpoint; no tokens/s figure is claimed anywhere in this repository.
 
 ## Safety rules baked into the scripts
 
-* `start.sh` never runs without an explicit confirmation or `--yes`.
+* `start.sh` never runs without an explicit confirmation or `--yes`; the
+  first-run shape is pinned in `config/deepriver.validation.env`.
 * Preflight refuses to start when ComfyUI (or > 4 GiB of foreign GTT) is
   present, unless `ALLOW_COEXIST=1`/`--allow-coexist` is passed deliberately.
 * The default profile (`safe`) caps the expert cache at 32 GiB and keeps at
-  least 16 GiB (or 12 % of RAM) for the rest of the system.
+  least 16 GiB (or 12 % of RAM) for the rest of the system. `balanced` (64 GiB),
+  `performance` (85 GiB) and `maximum` (dynamic) are explicit choices and are
+  still limited by live memory.
 * `stop.sh` validates PID **and** process start time **and** recorded binary
   before signalling; it never uses `killall`, `pkill` or group kills.
 * No model file is ever modified, repacked or requantized.

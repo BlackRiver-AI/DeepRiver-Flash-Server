@@ -54,20 +54,36 @@ KV is 1,162 B/token: 38 MB at 32K, 151 MB at 128K, 1.14 GiB at the native 1M.
 The profile decides the host headroom and the cache cap; the actual cache is
 also limited by what is really available.
 
-| Profile | Host headroom | Cache cap | Intent |
+| Profile | Host headroom | Proposed cache cap | Intent |
 | --- | ---: | ---: | --- |
 | `safe` (default) | max(16 GiB, 12 % RAM) | 32 GiB | desktop, browser, ComfyUI coexist |
-| `balanced` | 8 GiB | 64 GiB | dedicated machine, light desktop |
-| `maximum` | 4 GiB | none | whole machine, explicit choice only |
+| `balanced` | 8 GiB | 64 GiB | dedicated use, light desktop |
+| `performance` | 6 GiB | 85 GiB | exclusive machine, maximum residency |
+| `maximum` | 4 GiB | none | fully dynamic: whatever is left |
 
-Expert-cache capacity with DSpark **and** vision, 32K context, by free memory:
+A cap is a **ceiling, never an allocation**. The real cache is always
 
-| MemAvailable | safe | balanced | maximum |
-| ---: | ---: | ---: | ---: |
-| 110 GiB | 32.0 | 64.0 | 87.8 |
-| 90 GiB | 32.0 | 63.8 | 67.8 |
-| 70 GiB | 32.0 | 43.8 | 47.8 |
-| 50 GiB | 15.8 | 23.8 | 27.8 |
+```
+min(cap, MemAvailable − fixed footprint − headroom)
+```
+
+where the fixed footprint includes the enabled features, context and sessions.
+`maximum` has no ceiling, so it is computed entirely from the live state; it is
+the profile to choose only when DeepRiver owns the machine.
+
+Expert-cache capacity with DSpark **and** vision, 32K context, by free memory
+(arithmetic from `tools/memory_budget.py`, not measurements):
+
+| MemAvailable | safe | balanced | performance | maximum |
+| ---: | ---: | ---: | ---: | ---: |
+| 110 GiB | 32.0 | 64.0 | 85.0 | 87.8 |
+| 90 GiB | 32.0 | 63.8 | 65.8 | 67.8 |
+| 70 GiB | 32.0 | 43.8 | 45.8 | 47.8 |
+| 50 GiB | 15.8 | 23.8 | 25.8 | 27.8 |
+
+With today's ComfyUI load (MemAvailable 33 GiB, both features enabled) even
+`performance` resolves to 18.3 GiB, not 85 — the formula, not the label,
+decides.
 
 With 60–80 GiB of GTT already used by another job, even `safe` leaves a small
 cache; the preflight refuses to start beside ComfyUI unless coexistence is
@@ -125,8 +141,14 @@ instead of trusting a stored number.
 
 * Start with the `safe` profile and 32K context. Watch the `safe` headroom: the
   desktop must stay responsive during long prefills.
-* Raise to `balanced` only when ComfyUI and other GPU work are idle.
-* `maximum` is for a dedicated run, never for an unattended desktop.
+* `balanced` (64 GiB) is the first step up once other GPU work is idle.
+* `performance` (85 GiB) is for a machine DeepRiver owns; it still needs ~6 GiB
+  of headroom and leaves little for a desktop.
+* `maximum` computes the ceiling from live memory and 4 GiB of headroom; use it
+  only with explicit intent, never unattended.
+* None of these profiles changes model quality: all 384 experts stay, the
+  IQ4_NL Engram stays, and the cache only decides how many experts are resident
+  versus streamed.
 * 1M context costs only ~1.1 GiB of KV; the expensive part at long context is
   prefill time, not memory.
 * If the cache is under ~8 GiB, streaming becomes SSD-bound and the value of

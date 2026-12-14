@@ -115,6 +115,15 @@ def test_kv_accounting():
     check(memory_budget.kv_bytes_per_token() == 1162, "KV bytes/token")
 
 
+def test_profiles():
+    check(set(memory_budget.PROFILES) == {"safe", "balanced", "performance", "maximum"},
+          "profile names")
+    check(memory_budget.PROFILES["safe"][1] == 32.0, "safe cap 32 GiB")
+    check(memory_budget.PROFILES["balanced"][1] == 64.0, "balanced cap 64 GiB")
+    check(memory_budget.PROFILES["performance"][1] == 85.0, "performance cap 85 GiB")
+    check(memory_budget.PROFILES["maximum"][1] is None, "maximum is uncapped")
+
+
 def test_env_parser():
     with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as f:
         f.write('# comment\nHOST=127.0.0.1\nPATH_WITH_SPACE="/a b/c"\nexport PORT=9000\n')
@@ -154,6 +163,7 @@ def test_model_accounting():
 def main():
     test_inspector()
     test_kv_accounting()
+    test_profiles()
     test_env_parser()
     test_model_accounting()
     if failures:

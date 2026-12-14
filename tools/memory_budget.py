@@ -66,9 +66,14 @@ def kv_bytes_per_token() -> int:
 
 
 PROFILES = {
-    # name: (minimum host headroom GiB, expert cache cap GiB or None)
+    # name: (minimum host headroom GiB, proposed expert cache cap GiB or None)
+    # A cap is a ceiling, never an allocation: the real cache is also limited
+    # by MemAvailable minus the fixed footprint (weights, KV, scratch, drafter,
+    # vision) minus the headroom. "maximum" has no cap and is therefore fully
+    # dynamic.
     "safe": (16.0, 32.0),
     "balanced": (8.0, 64.0),
+    "performance": (6.0, 85.0),
     "maximum": (4.0, None),
 }
 
@@ -252,6 +257,10 @@ def main(argv=None):
     if args.profile == "maximum":
         result["warnings"].append(
             "maximum profile leaves only 4 GiB to the desktop and other apps")
+    elif args.profile == "performance":
+        result["warnings"].append(
+            "performance profile proposes 85 GiB of cache and leaves ~6 GiB "
+            "of headroom; use it when this server owns the machine")
 
     if args.json:
         print(json.dumps(result, indent=2))

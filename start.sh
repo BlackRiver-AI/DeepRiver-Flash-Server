@@ -60,6 +60,24 @@ if [[ ! -r "$CONFIG_FILE" ]]; then
   echo "start.sh: configuration not found: $CONFIG_FILE" >&2
   exit 2
 fi
+# An optional base file (DEEPRIVER_BASE_CONFIG) is sourced first so a small
+# role file can override the reviewed defaults.
+base_config="$(sed -n 's/^DEEPRIVER_BASE_CONFIG=//p' "$CONFIG_FILE" | head -n1 | tr -d '"')"
+if [[ -n "$base_config" ]]; then
+  case "$base_config" in
+    /*) ;;
+    *) base_config="$PROJECT_DIR/$base_config" ;;
+  esac
+  if [[ -r "$base_config" ]]; then
+    set -a
+    # shellcheck source=/dev/null
+    source "$base_config"
+    set +a
+  else
+    echo "start.sh: base configuration not readable: $base_config" >&2
+    exit 2
+  fi
+fi
 set -a
 # shellcheck source=/dev/null
 source "$CONFIG_FILE"

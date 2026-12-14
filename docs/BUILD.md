@@ -59,8 +59,16 @@ cd /opt/deepriver
 
 scripts/bootstrap-deps.sh       # project-local headers (no sudo)
 scripts/prepare-source.sh       # vendor/gufo + patches -> build/src
-scripts/build.sh                # cmake configure + build + install -> bin/gufo
+scripts/build.sh                # configure + install -> bin/gufo
+scripts/build-watch.sh          # guarded compile: 2 jobs, low priority,
+                                # raises to 4 only on low memory pressure
 ```
+
+`build-watch.sh` samples `/proc/pressure`, `MemAvailable`, swap and ComfyUI's
+RSS/GTT every 10 s into `build/monitor-*.log`. It starts at two jobs under
+`nice 19`/`ionice idle`, raises to four only when `MemAvailable > 28 GiB`,
+memory PSI stays below 2 % and swap stays above 15 GiB, and falls back (or
+stops) if pressure rises. It signals only its own ninja process.
 
 Optional:
 

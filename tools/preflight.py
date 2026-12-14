@@ -177,6 +177,14 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     env = parse_env(args.config)
+    base = env.get("DEEPRIVER_BASE_CONFIG", "")
+    if base:
+        if not os.path.isabs(base):
+            base = os.path.join(PROJECT, base)
+        # The role file wins over the base; os.environ still wins over both.
+        merged = parse_env(base)
+        merged.update(env)
+        env = merged
 
     def setting(name: str, fallback=None):
         value = os.environ.get(name)
