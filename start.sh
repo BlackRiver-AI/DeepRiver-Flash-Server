@@ -199,6 +199,14 @@ for problem in d.get("problems", []):
     print(f"  BLOCK {problem}")
 PY
   say ""
+  if [[ "$PRE_RC" == 6 ]]; then
+    say "DeepRiver did not start. To proceed:"
+    say "  1) stop ComfyUI or the other GPU job yourself, then rerun:"
+    say "       ./start.sh --wait"
+    say "  2) or share the machine deliberately (smaller cache, both jobs at risk):"
+    say "       ./start.sh --allow-coexist --wait"
+    say ""
+  fi
   say "start.sh: preflight blocked (exit $PRE_RC); nothing was loaded" >&2
   exit "$PRE_RC"
 fi

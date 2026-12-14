@@ -128,15 +128,22 @@ def check_port(host: str, port: int) -> tuple[bool, str]:
     return True, "free"
 
 
-def gtt_used() -> int | None:
+def gtt_total_used() -> tuple[int | None, int | None]:
     import glob
-    for device in glob.glob("/sys/class/drm/card*/device/mem_info_gtt_used"):
+    for used_path in glob.glob("/sys/class/drm/card*/device/mem_info_gtt_used"):
+        device = os.path.dirname(used_path)
         try:
-            with open(device, encoding="ascii") as f:
-                return int(f.read().strip())
+            used = int(open(used_path, encoding="ascii").read().strip())
+            total = int(open(os.path.join(device, "mem_info_gtt_total"),
+                             encoding="ascii").read().strip())
+            return total, used
         except OSError:
             continue
-    return None
+    return None, None
+
+
+def gtt_used() -> int | None:
+    return gtt_total_used()[1]
 
 
 def gpu_workloads() -> list[dict]:
@@ -292,15 +299,28 @@ def main(argv=None):
     report["gtt_used_gib"] = None if gtt is None else gtt / GIB
     foreign = [w for w in workloads if w["kind"] not in ("deepriver",)]
     comfy = [w for w in foreign if w["kind"] == "comfyui"]
+    details = []
+    if gtt is not None:
+        total_gtt, _ = gtt_total_used()
+        if total_gtt:
+            details.append(f"GPU memory in use: {gtt / GIB:.1f} of "
+                           f"{total_gtt / GIB:.1f} GiB")
+    share = (report.get("budget") or {}).get("expert_cache", {}).get("gib")
+    if share is not None:
+        details.append(f"Sharing right now would leave {share:.1f} GiB of "
+                       "expert cache")
+    detail = (" " + ". ".join(details) + ".") if details else ""
     if comfy and not args.allow_coexist:
         report["problems"].append(
-            "ComfyUI is running (" + ", ".join(f"pid {w['pid']}" for w in comfy) +
-            "); DeepRiver refuses to load beside it without ALLOW_COEXIST=1")
+            "ComfyUI is running (" +
+            ", ".join(f"pid {w['pid']}" for w in comfy) + ")." + detail +
+            " Stop it yourself, or rerun with --allow-coexist to share the "
+            "machine deliberately.")
         return finish(report, args, EXIT_COEXIST)
     if gtt and gtt > int(setting("COEXIST_GTT_LIMIT_GIB", "4")) * GIB and not args.allow_coexist:
         report["problems"].append(
-            f"{gtt / GIB:.1f} GiB of GPU memory is in use by other workloads; "
-            "set ALLOW_COEXIST=1 to share the machine")
+            "Other GPU work is active." + detail +
+            " Stop it, or rerun with --allow-coexist.")
         return finish(report, args, EXIT_COEXIST)
     if foreign:
         report["warnings"].append(
