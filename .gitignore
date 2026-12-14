@@ -1,0 +1,18 @@
+# Build products and isolated dependencies
+/build/
+/deps/
+/bin/
+
+# Runtime state
+/logs/
+/run/
+/cache/
+*.log
+
+# Benchmark output and Python bytecode
+/bench/results/
+__pycache__/
+*.pyc
+
+# Editor/OS noise
+.DS_Store

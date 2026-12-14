@@ -1,0 +1,94 @@
+{
+  "model": "DeepSeek-V4.1-Flash-1214-GSQ-RCO",
+  "variant": "IQ2_XXS + IQ4_NL Engram",
+  "repo": "AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF",
+  "revision": "253fc5128d161f8824a2f3a52f7335dfdf71685f",
+  "note": "Original IQ2_XXS backbone with the IQ4_NL Engram. AtomicChat moved this build off the main branch; this is the pinned historical revision. Do not replace with the Q3_K Engram release.",
+  "immutable": true,
+  "files": [
+    {
+      "path": "IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf",
+      "role": "backbone-metadata",
+      "size": 5779232,
+      "sha256": "6dc8ea53ac8d2a3db43aee954b80b13f6e43c3cc2ed6f33d0bdf8fad1c7f8fff"
+    },
+    {
+      "path": "IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00002-of-00007.gguf",
+      "role": "backbone",
+      "size": 455086304,
+      "sha256": "88b0e2a33ccf45dc836aeeba101f00b66af255c675dcece7e72c59fad96d0c84"
+    },
+    {
+      "path": "IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00003-of-00007.gguf",
+      "role": "engram",
+      "size": 110595290592,
+      "sha256": "b3540b5769fe93263ecaad4d231cfc66cc68bc777b9f333193ba228578530b93"
+    },
+    {
+      "path": "IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00004-of-00007.gguf",
+      "role": "backbone",
+      "size": 37857465952,
+      "sha256": "fe767d9528510fe33c1b41b0580cfbb66cfdbb8c1cae5c203542ca7bcc02fc09"
+    },
+    {
+      "path": "IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00005-of-00007.gguf",
+      "role": "backbone",
+      "size": 37282531776,
+      "sha256": "fedaafc99b59a9366ea97a25bc9bc00e5c8e117fa1f6ce939f4921e0781f9417"
+    },
+    {
+      "path": "IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00006-of-00007.gguf",
+      "role": "backbone",
+      "size": 36755743168,
+      "sha256": "94fe94bf30a2060355cec24645aa635e69752cea93a301b1b2160b635233a0e3"
+    },
+    {
+      "path": "IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00007-of-00007.gguf",
+      "role": "backbone",
+      "size": 26039645760,
+      "sha256": "5b00bbff550918c9e641b0260678b601293c1c344ab7e3bb3cc1fe261d45f50e"
+    },
+    {
+      "path": "DeepSeek-V4.1-Flash-1214-DSpark.gguf",
+      "role": "dspark",
+      "size": 8506279680,
+      "sha256": "d469e2c3f121d89beeb6967e9c4e487372a7d96654bcb6c5c3e7304d2322cb6c"
+    },
+    {
+      "path": "mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf",
+      "role": "mmproj",
+      "size": 972208064,
+      "sha256": "f64f55130b490ef480df81e86a6cfcdc03e644e0213168428633bc1cca7d1437"
+    },
+    {
+      "path": "chat_template.jinja",
+      "role": "chat-template",
+      "size": 17077,
+      "sha256": null
+    },
+    {
+      "path": "metrics.json",
+      "role": "metrics",
+      "size": 12450,
+      "sha256": null
+    },
+    {
+      "path": "README.md",
+      "role": "readme",
+      "size": 8974,
+      "sha256": null
+    },
+    {
+      "path": "examples.md",
+      "role": "examples",
+      "size": 765,
+      "sha256": null
+    },
+    {
+      "path": "LICENSE",
+      "role": "license",
+      "size": 1084,
+      "sha256": null
+    }
+  ]
+}

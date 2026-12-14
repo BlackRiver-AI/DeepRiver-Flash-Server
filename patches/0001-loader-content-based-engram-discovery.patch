@@ -1,0 +1,1057 @@
+From 9c6bb12606c80af6eb04bcd95be1ac080c24084c Mon Sep 17 00:00:00 2001
+From: DeepRiver <deepriver@localhost>
+Date: Mon, 14 Dec 2026 22:50:03 +0000
+Subject: [PATCH] feat(deepseek41): discover the Engram shard from tensor names
+
+AtomicChat's DeepSeek-V4.1-Flash-1214 build stores the Engram table in
+shard 3 of 7; the loader assumed it was the last shard. Probing only GGUF
+headers, find the single table-only shard holding
+per_layer_token_embd.weight, exclude it from the resident backbone, and
+reject ambiguous or inconsistent splits instead of guessing.
+
+Adds runtime/shard_layout.{h,cpp}, a dependency-free unit with regression
+tests for engram-last, engram-middle, missing/duplicate tables, split and
+tensor-count mismatches, and unsupported row types.
+---
+ src/models/deepseek41flash/extension.cmake    |   3 +
+ .../deepseek41flash/runtime/model_data.cpp    |  52 +-
+ .../runtime/model_data_internal.h             |   5 +-
+ .../deepseek41flash/runtime/shard_layout.cpp  | 461 ++++++++++++++++++
+ .../deepseek41flash/runtime/shard_layout.h    |  81 +++
+ .../tests/shard_layout_test.cpp               | 326 +++++++++++++
+ 6 files changed, 906 insertions(+), 22 deletions(-)
+ create mode 100644 src/models/deepseek41flash/runtime/shard_layout.cpp
+ create mode 100644 src/models/deepseek41flash/runtime/shard_layout.h
+ create mode 100644 src/models/deepseek41flash/tests/shard_layout_test.cpp
+
+diff --git a/src/models/deepseek41flash/extension.cmake b/src/models/deepseek41flash/extension.cmake
+index 1550c0a..347750a 100644
+--- a/src/models/deepseek41flash/extension.cmake
++++ b/src/models/deepseek41flash/extension.cmake
+@@ -67,6 +67,7 @@ gufo_extension_target(
+     runtime/expert_store.cpp
+     runtime/model_data.cpp
+     runtime/sampling.cpp
++    runtime/shard_layout.cpp
+     runtime/tokenizer.cpp
+     runtime/v41_decode.cpp
+     runtime/v41_dspark.cpp
+@@ -175,6 +176,8 @@ _deepseek41flash_test(vision_prompt "cpu;vision"
+   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash)
+ _deepseek41flash_test(gguf_loader "cpu;gguf"
+   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
++_deepseek41flash_test(shard_layout "cpu;gguf"
++  LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+ _deepseek41flash_test(tokenizer "cpu;tokenization"
+   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+ _deepseek41flash_test(checkpoint_size "cpu;cache"
+diff --git a/src/models/deepseek41flash/runtime/model_data.cpp b/src/models/deepseek41flash/runtime/model_data.cpp
+index e96bf23..6878b7d 100644
+--- a/src/models/deepseek41flash/runtime/model_data.cpp
++++ b/src/models/deepseek41flash/runtime/model_data.cpp
+@@ -32,6 +32,7 @@
+ #include "model.h"
+ #include "model_data_internal.h"
+ #include "native_internal.h"
++#include "shard_layout.h"
+ #include "v41_dspark.h"
+ #include <gufo/ext/host.hpp>
+ #include <gufo/ext/mapped_prefetch.hpp>
+@@ -1701,11 +1702,14 @@ static void warn_free_cma(void) {
+  */
+ 
+ static void engram_open(ds41_engram_tables* e, const ds41_weights* w,
+-                        const ds41_model* backbone, const std::string& path) {
++                        const ds41_model* backbone, const std::string& path,
++                        uint32_t shard_no, uint32_t shard_count) {
+   model_open(&e->file, {path});
+   const ds41_model* m = &e->file;
+   /* The Engram file has no architecture of its own; it belongs to the build
+-   * through the split bookkeeping and the bucket counts of the hash. */
++   * through the split bookkeeping and the bucket counts of the hash. The
++   * shard position was already checked by deepriver::DiscoverLayout from the
++   * tensor names; here only the table itself is verified. */
+   if (m->n_tensors != 1 ||
+       required_u32(m, "split.tensors.count") !=
+           required_u32(backbone, "split.tensors.count")) {
+@@ -1716,19 +1720,17 @@ static void engram_open(ds41_engram_tables* e, const ds41_weights* w,
+   int64_t rows = 0;
+   for (int64_t n : w->engram_head_vocab)
+     rows += n;
+-  /* A build may link the Engram file another build published (they share
+-   * one table), whose split header names its own position; say so. */
++  /* A table may be linked in from a build with a different split count; the
++   * layout is discovered from tensor content, so the label is informational. */
+   uint32_t engram_no = 0, engram_count = 0;
+-  const uint32_t backbone_count = backbone->n_shards + 1;
+   if (model_get_u32(m, "split.no", &engram_no) &&
+       model_get_u32(m, "split.count", &engram_count) &&
+-      (engram_count != backbone_count || engram_no + 1 != backbone_count))
++      engram_no + 1 != shard_no + 1)
+     gufo::server::Logger::LogFormatted(
+         gufo::server::LogLevel::kWarn, "ds41",
+-        "Engram %s is labelled shard %u of %u but serves as shard %u of %u of "
+-        "this build (a table shared with another build)",
+-        path.c_str(), engram_no + 1, engram_count, backbone_count,
+-        backbone_count);
++        "Engram table %s is labelled shard %u but was discovered as shard %u "
++        "of %u (a table shared with another build)",
++        path.c_str(), engram_no + 1, shard_no + 1, shard_count);
+   ds41_tensor* t = required_tensor(m, "per_layer_token_embd.weight");
+   tensor_expect_dims(t, 2, DS41_ENGRAM_HEAD_DIM, (uint64_t)rows, 0);
+   if (t->type != DS41_TENSOR_IQ4_NL && t->type != DS41_TENSOR_Q5_K &&
+@@ -1864,29 +1866,39 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
+     e->weights =
+         static_cast<ds41_weights*>(ds41_xcalloc(1, sizeof(ds41_weights)));
+ 
+-    /* The last shard of a build is the Engram file all builds share. */
++    /* Discover the layout from the files: the Engram table is a table-only
++     * shard that is not necessarily the last one (AtomicChat's 1214 build
++     * keeps it in shard 3 of 7). Never assume a position: the 103 GiB table
++     * must stay out of the resident backbone. */
+     std::vector<std::string> shards = model_shard_paths(opt->model_path);
+-    const std::string engram_path = shards.back();
+-    if (shards.size() > 1)
+-      shards.pop_back();
+-    model_open(e->model, shards);
++    deepriver::LayoutPlan layout;
++    std::string layout_error;
++    if (!deepriver::DiscoverLayout(shards, &layout, &layout_error))
++      ds41_die(layout_error.c_str());
++    gufo::server::Logger::LogFormatted(
++        gufo::server::LogLevel::kInfo, "ds41",
++        "GGUF layout: %u shards, Engram table in shard %u of %u%s, "
++        "%u backbone shard(s)",
++        layout.shard_count, layout.engram_index + 1, layout.shard_count,
++        layout.engram_is_last ? " (last)" : "",
++        (uint32_t)layout.backbone.size());
++    model_open(e->model, layout.backbone);
+     require_current_layout(e->model, opt->model_path);
+-    if (shards.size() == 1 && engram_path == shards[0])
+-      ds41_die("the model path must be the first shard of a split build");
+     e->vocab = ds41_vocab_create(e->model);
+     config_validate_model(e->model);
+     weights_bind(e->weights, e->model);
+     {
+       e->engram = static_cast<ds41_engram_tables*>(
+           ds41_xcalloc(1, sizeof(ds41_engram_tables)));
+-      engram_open(e->engram, e->weights, e->model, engram_path);
++      engram_open(e->engram, e->weights, e->model, layout.engram,
++                  layout.engram_index, layout.shard_count);
+       gufo::server::Logger::LogFormatted(
+           gufo::server::LogLevel::kInfo, "ds41",
+           "%s: %u backbone shard(s), %.2f GiB device-eligible weights; Engram %s "
+-          "(%.2f GiB, %" PRIu64 " B rows, read from disk)",
++          "(shard %u of %u, %.2f GiB, %" PRIu64 " B rows, read from disk)",
+           DS41_MODEL_SHAPE_NAME, e->model->n_shards,
+           (double)model_resident_bytes(e->model) / 1073741824.0,
+-          engram_path.c_str(),
++          layout.engram.c_str(), layout.engram_index + 1, layout.shard_count,
+           (double)model_resident_bytes(&e->engram->file) / 1073741824.0,
+           e->engram->row_bytes);
+     }
+diff --git a/src/models/deepseek41flash/runtime/model_data_internal.h b/src/models/deepseek41flash/runtime/model_data_internal.h
+index e9b8ba1..0529593 100644
+--- a/src/models/deepseek41flash/runtime/model_data_internal.h
++++ b/src/models/deepseek41flash/runtime/model_data_internal.h
+@@ -192,8 +192,9 @@ struct ds41_weights {
+   int64_t engram_multipliers[DS41_N_ENGRAM_LAYER * DS41_ENGRAM_MAX_NGRAM];
+ };
+ 
+-/* The Engram GGUF, the last shard of a build: one table of every Engram
+- * layer's rows, kept on disk and read row by row. */
++/* The Engram GGUF: one table-only shard of a build (its position is
++ * discovered from the tensor names, not assumed: AtomicChat's 1214 build puts
++ * it in shard 3 of 7), kept on disk and read row by row. */
+ struct ds41_engram_tables {
+   ds41_model file;
+   const ds41_tensor* table;
+diff --git a/src/models/deepseek41flash/runtime/shard_layout.cpp b/src/models/deepseek41flash/runtime/shard_layout.cpp
+new file mode 100644
+index 0000000..365078e
+--- /dev/null
++++ b/src/models/deepseek41flash/runtime/shard_layout.cpp
+@@ -0,0 +1,461 @@
++/* DeepRiver: content-based GGUF shard layout discovery. See shard_layout.h. */
++
++#include "shard_layout.h"
++
++#include <cerrno>
++#include <cstdio>
++#include <cstring>
++#include <limits>
++#include <sys/stat.h>
++
++namespace deepriver {
++namespace {
++
++constexpr uint32_t kGgufMagic = 0x46554747u;  // "GGUF"
++constexpr uint32_t kMaxNameBytes = 65536;
++constexpr uint32_t kMaxDims = 8;
++constexpr uint64_t kMaxArrayItems = 1ull << 40;
++
++/* GGUF metadata value types. */
++enum : uint32_t {
++  kUint8 = 0,
++  kInt8 = 1,
++  kUint16 = 2,
++  kInt16 = 3,
++  kUint32 = 4,
++  kInt32 = 5,
++  kFloat32 = 6,
++  kBool = 7,
++  kString = 8,
++  kArray = 9,
++  kUint64 = 10,
++  kInt64 = 11,
++  kFloat64 = 12,
++};
++
++uint32_t ScalarSize(uint32_t type) {
++  switch (type) {
++    case kUint8:
++    case kInt8:
++    case kBool:
++      return 1;
++    case kUint16:
++    case kInt16:
++      return 2;
++    case kUint32:
++    case kInt32:
++    case kFloat32:
++      return 4;
++    case kUint64:
++    case kInt64:
++    case kFloat64:
++      return 8;
++    default:
++      return 0;
++  }
++}
++
++class Reader {
++ public:
++  explicit Reader(FILE* f) : f_(f) {}
++
++  bool Read(void* dst, size_t n) {
++    if (n == 0) return true;
++    if (fread(dst, 1, n, f_) != n) return Fail("truncated GGUF metadata");
++    return true;
++  }
++
++  bool Skip(uint64_t n) {
++    if (n > static_cast<uint64_t>(std::numeric_limits<long>::max()))
++      return Fail("GGUF metadata offset is out of range");
++    if (fseek(f_, static_cast<long>(n), SEEK_CUR) != 0)
++      return Fail("truncated GGUF metadata");
++    return true;
++  }
++
++  bool U16(uint32_t* out) {
++    uint16_t v = 0;
++    if (!Read(&v, sizeof(v))) return false;
++    *out = v;
++    return true;
++  }
++
++  bool U32(uint32_t* out) { return Read(out, sizeof(*out)); }
++
++  bool U64(uint64_t* out) { return Read(out, sizeof(*out)); }
++
++  bool String(std::string* out, bool keep) {
++    uint64_t len = 0;
++    if (!U64(&len)) return false;
++    if (len > kMaxNameBytes) return Fail("implausible GGUF string length");
++    if (!keep) return Skip(len);
++    out->resize(static_cast<size_t>(len));
++    return Read(out->data(), static_cast<size_t>(len));
++  }
++
++  bool SkipValue(uint32_t type, int depth) {
++    if (depth > 4) return Fail("nested GGUF metadata arrays");
++    const uint32_t scalar = ScalarSize(type);
++    if (scalar != 0) return Skip(scalar);
++    if (type == kString) return String(nullptr, false);
++    if (type == kArray) {
++      uint32_t elem = 0;
++      uint64_t count = 0;
++      if (!U32(&elem) || !U64(&count)) return false;
++      if (count > kMaxArrayItems) return Fail("implausible GGUF array length");
++      const uint32_t elem_size = ScalarSize(elem);
++      if (elem_size != 0) {
++        if (count > UINT64_MAX / elem_size)
++          return Fail("GGUF array length overflows");
++        return Skip(count * elem_size);
++      }
++      if (elem == kString) {
++        for (uint64_t i = 0; i < count; ++i)
++          if (!String(nullptr, false)) return false;
++        return true;
++      }
++      if (elem == kArray) {
++        for (uint64_t i = 0; i < count; ++i)
++          if (!SkipValue(kArray, depth + 1)) return false;
++        return true;
++      }
++      return Fail("unknown GGUF array element type");
++    }
++    return Fail("unknown GGUF metadata value type");
++  }
++
++  bool ScalarAsU64(uint32_t type, uint64_t* out) {
++    /* llama.cpp writes split counters as whatever integer type fits; accept
++     * every signed/unsigned 8-64 bit variant and reject negatives. */
++    switch (type) {
++      case kUint8:
++      case kInt8: {
++        uint8_t v = 0;
++        if (!Read(&v, sizeof(v))) return false;
++        if (type == kInt8 && static_cast<int8_t>(v) < 0) return false;
++        *out = v;
++        return true;
++      }
++      case kUint16:
++      case kInt16: {
++        uint16_t v = 0;
++        if (!Read(&v, sizeof(v))) return false;
++        if (type == kInt16 && static_cast<int16_t>(v) < 0) return false;
++        *out = v;
++        return true;
++      }
++      case kUint32:
++      case kInt32: {
++        uint32_t v = 0;
++        if (!U32(&v)) return false;
++        if (type == kInt32 && static_cast<int32_t>(v) < 0) return false;
++        *out = v;
++        return true;
++      }
++      case kUint64:
++        return U64(out);
++      case kInt64: {
++        uint64_t v = 0;
++        if (!U64(&v)) return false;
++        if (static_cast<int64_t>(v) < 0) return false;
++        *out = v;
++        return true;
++      }
++      default:
++        return false;
++    }
++  }
++
++  const std::string& error() const { return error_; }
++
++ private:
++  bool Fail(const char* what) {
++    if (error_.empty()) error_ = what;
++    return false;
++  }
++
++  FILE* f_;
++  std::string error_;
++};
++
++}  // namespace
++
++bool EngramTypeSupported(uint32_t type) {
++  /* Row types an Engram table has shipped with: Q8_0, Q2_K, Q4_K, Q5_K,
++   * Q6_K, IQ4_NL, MXFP4/MXFP8. Keep the list explicit: a silent fallback to
++   * "any block quant" would accept a table the row reader cannot decode. */
++  switch (type) {
++    case 8:   // Q8_0
++    case 10:  // Q2_K
++    case 12:  // Q4_K
++    case 13:  // Q5_K
++    case 14:  // Q6_K
++    case 20:  // IQ4_NL
++    case 39:  // MXFP4
++    case 43:  // MXFP8
++      return true;
++    default:
++      return false;
++  }
++}
++
++bool ScanShard(const std::string& path, ShardHeader* out, std::string* error) {
++  ShardHeader header;
++  header.path = path;
++
++  struct stat st {};
++  if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
++    if (error) *error = "cannot stat " + path + ": " + std::strerror(errno);
++    return false;
++  }
++  header.file_size = static_cast<uint64_t>(st.st_size);
++
++  FILE* f = fopen(path.c_str(), "rb");
++  if (!f) {
++    if (error) *error = "cannot open " + path + ": " + std::strerror(errno);
++    return false;
++  }
++  Reader r(f);
++  bool ok = false;
++  do {
++    uint32_t magic = 0;
++    if (!r.U32(&magic)) break;
++    if (magic != kGgufMagic) {
++      if (error) *error = path + ": not a GGUF file";
++      break;
++    }
++    if (!r.U32(&header.version)) break;
++    if (header.version != 2 && header.version != 3) {
++      if (error)
++        *error = path + ": unsupported GGUF version " +
++                 std::to_string(header.version);
++      break;
++    }
++    if (!r.U64(&header.n_tensors) || !r.U64(&header.n_kv)) break;
++    if (header.n_tensors > (1ull << 24) || header.n_kv > (1ull << 24)) {
++      if (error) *error = path + ": implausible GGUF header counts";
++      break;
++    }
++
++    bool bad = false;
++    for (uint64_t i = 0; i < header.n_kv && !bad; ++i) {
++      std::string key;
++      if (!r.String(&key, true)) {
++        bad = true;
++        break;
++      }
++      uint32_t type = 0;
++      if (!r.U32(&type)) {
++        bad = true;
++        break;
++      }
++      if (key == "general.architecture") {
++        if (type != kString) {
++          if (error) *error = path + ": general.architecture is not a string";
++          bad = true;
++          break;
++        }
++        if (!r.String(&header.architecture, true)) {
++          bad = true;
++          break;
++        }
++        header.has_arch = true;
++        continue;
++      }
++      if (key == "split.no" || key == "split.count" ||
++          key == "split.tensors.count") {
++        uint64_t value = 0;
++        if (!r.ScalarAsU64(type, &value)) {
++          if (error)
++            *error = path + ": " + key + " is not an unsigned integer";
++          bad = true;
++          break;
++        }
++        if (key == "split.no") {
++          header.has_split = true;
++          header.split_no = static_cast<uint32_t>(value);
++        } else if (key == "split.count") {
++          header.has_split = true;
++          header.split_count = static_cast<uint32_t>(value);
++        } else {
++          header.has_split_tensors = true;
++          header.split_tensors = value;
++        }
++        continue;
++      }
++      if (!r.SkipValue(type, 0)) {
++        bad = true;
++        break;
++      }
++    }
++    if (bad) break;
++
++    for (uint64_t i = 0; i < header.n_tensors && !bad; ++i) {
++      std::string name;
++      if (!r.String(&name, true)) {
++        bad = true;
++        break;
++      }
++      uint32_t ndim = 0;
++      if (!r.U32(&ndim)) {
++        bad = true;
++        break;
++      }
++      if (ndim > kMaxDims) {
++        if (error) *error = path + ": tensor has too many dimensions";
++        bad = true;
++        break;
++      }
++      uint64_t dims[kMaxDims] = {};
++      for (uint32_t d = 0; d < ndim; ++d)
++        if (!r.U64(&dims[d])) {
++          bad = true;
++          break;
++        }
++      uint32_t type = 0;
++      uint64_t offset = 0;
++      if (bad || !r.U32(&type) || !r.U64(&offset)) break;
++
++      if (name == kEngramTableTensor) {
++        if (header.has_engram_table) {
++          if (error)
++            *error = path + ": holds more than one Engram table tensor";
++          bad = true;
++          break;
++        }
++        header.has_engram_table = true;
++        header.engram_type = type;
++        header.engram_dims.assign(dims, dims + ndim);
++      }
++    }
++    if (bad) break;
++    ok = true;
++  } while (false);
++
++  if (!ok) {
++    if (error && error->empty())
++      *error = path + ": " + (r.error().empty() ? "invalid GGUF header"
++                                                : r.error());
++  } else {
++    *out = std::move(header);
++  }
++  fclose(f);
++  return ok;
++}
++
++bool DiscoverLayout(const std::vector<std::string>& shards, LayoutPlan* out,
++                    std::string* error) {
++  const auto fail = [error](const std::string& message) {
++    if (error) *error = message;
++    return false;
++  };
++
++  if (shards.empty()) return fail("no model shards to open");
++  if (shards.size() > 64) return fail("model split has too many shards");
++
++  std::vector<ShardHeader> headers;
++  headers.reserve(shards.size());
++  for (size_t i = 0; i < shards.size(); ++i) {
++    ShardHeader header;
++    std::string scan_error;
++    if (!ScanShard(shards[i], &header, &scan_error))
++      return fail("shard " + std::to_string(i + 1) + ": " + scan_error);
++    headers.push_back(std::move(header));
++  }
++
++  const uint32_t count = static_cast<uint32_t>(headers.size());
++  uint64_t tensor_total = 0;
++  int engram_index = -1;
++  for (uint32_t i = 0; i < count; ++i) {
++    const ShardHeader& h = headers[i];
++    if (h.has_split) {
++      if (h.split_count != count)
++        return fail("shard " + std::to_string(i + 1) + " (" + h.path +
++                    ") declares " + std::to_string(h.split_count) +
++                    " shards but " + std::to_string(count) +
++                    " shard paths were resolved; refusing an inconsistent "
++                    "split");
++      if (h.split_no != i)
++        return fail("shard " + std::to_string(i + 1) + " (" + h.path +
++                    ") declares split.no " + std::to_string(h.split_no) +
++                    "; expected " + std::to_string(i));
++    }
++    if (h.has_split_tensors) {
++      if (tensor_total > UINT64_MAX - h.n_tensors)
++        return fail("tensor count overflow");
++    }
++    tensor_total += h.n_tensors;
++    if (h.has_engram_table) {
++      if (engram_index >= 0)
++        return fail("Engram table tensor " +
++                    std::string(kEngramTableTensor) + " appears in shards " +
++                    std::to_string(engram_index + 1) + " (" +
++                    headers[engram_index].path + ") and " +
++                    std::to_string(i + 1) + " (" + h.path +
++                    "); refusing an ambiguous layout");
++      engram_index = static_cast<int>(i);
++    }
++  }
++
++  if (engram_index < 0)
++    return fail("no shard holds the Engram table tensor " +
++                std::string(kEngramTableTensor) +
++                "; this is not a complete DeepSeek V4.1 Flash split build");
++
++  const ShardHeader& engram = headers[static_cast<size_t>(engram_index)];
++  if (engram.n_tensors != 1)
++    return fail("Engram shard " + engram.path + " holds " +
++                std::to_string(engram.n_tensors) +
++                " tensors; a table-only shard is required");
++  if (engram.engram_dims.size() != 2 || engram.engram_dims[0] == 0 ||
++      engram.engram_dims[1] == 0)
++    return fail("Engram table " + engram.path +
++                " is not a 2-D table of non-zero rows");
++  if (!EngramTypeSupported(engram.engram_type))
++    return fail("Engram table " + engram.path + " uses unsupported GGUF type " +
++                std::to_string(engram.engram_type));
++
++  if (count == 1)
++    return fail("the only shard holds the Engram table; a backbone shard is "
++                "required");
++
++  /* Split bookkeeping must agree across every shard that carries it. */
++  bool have_split = false;
++  uint64_t declared_tensors = 0;
++  for (uint32_t i = 0; i < count; ++i) {
++    const ShardHeader& h = headers[i];
++    if (h.has_split_tensors) {
++      if (declared_tensors == 0) {
++        declared_tensors = h.split_tensors;
++      } else if (declared_tensors != h.split_tensors) {
++        return fail("shard " + std::to_string(i + 1) +
++                    " declares split.tensors.count " +
++                    std::to_string(h.split_tensors) + " but the split says " +
++                    std::to_string(declared_tensors));
++      }
++      have_split = true;
++    }
++  }
++  if (have_split && declared_tensors != tensor_total)
++    return fail("the shards hold " + std::to_string(tensor_total) +
++                " tensors but the split declares " +
++                std::to_string(declared_tensors) +
++                "; the build is incomplete or mixed");
++
++  LayoutPlan plan;
++  plan.shard_count = count;
++  plan.engram = engram.path;
++  plan.engram_index = static_cast<uint32_t>(engram_index);
++  plan.engram_is_last = plan.engram_index + 1 == count;
++  plan.backbone.reserve(count - 1);
++  for (uint32_t i = 0; i < count; ++i)
++    if (static_cast<int>(i) != engram_index) plan.backbone.push_back(headers[i].path);
++
++  if (plan.backbone.empty())
++    return fail("the split has no backbone shard");
++
++  *out = std::move(plan);
++  return true;
++}
++
++}  // namespace deepriver
+diff --git a/src/models/deepseek41flash/runtime/shard_layout.h b/src/models/deepseek41flash/runtime/shard_layout.h
+new file mode 100644
+index 0000000..e6bcd0e
+--- /dev/null
++++ b/src/models/deepseek41flash/runtime/shard_layout.h
+@@ -0,0 +1,81 @@
++/* DeepRiver: content-based GGUF shard layout discovery.
++ *
++ * Upstream Gufo (and franzmoca's extension before it) assumed the Engram table
++ * was always the last shard of a split build:
++ *
++ *     const std::string engram_path = shards.back();
++ *     shards.pop_back();
++ *
++ * AtomicChat's DeepSeek-V4.1-Flash-1214 build stores the Engram table in shard
++ * 3 of 7 instead. Loading it with the position rule would (a) treat a 26 GiB
++ * backbone shard as the table and reject it, or worse (b) leave the 103 GiB
++ * table inside the resident backbone and try to upload it to the GPU.
++ *
++ * This unit decides the layout from the files themselves: it reads only GGUF
++ * headers (never tensor data), finds the single shard that holds the Engram
++ * table tensor, and returns the backbone shard list plus the Engram path.
++ * Every inconsistency fails loudly instead of guessing.
++ *
++ * No dependency on HIP, Gufo, ICU or the rest of the engine: the discovery
++ * can be built and tested on its own (tests/shard_layout_test.cpp).
++ */
++#ifndef DEEPRIVER_RUNTIME_SHARD_LAYOUT_H_
++#define DEEPRIVER_RUNTIME_SHARD_LAYOUT_H_
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++namespace deepriver {
++
++/* The Engram table tensor every DeepSeek V4.1 Flash build names this way.
++ * Its shape is [head_dim, total_rows]; the engine validates the second
++ * dimension against the metadata bucket counts after binding. */
++inline constexpr char kEngramTableTensor[] = "per_layer_token_embd.weight";
++
++/* One shard's header, as read from disk. */
++struct ShardHeader {
++  std::string path;
++  uint32_t version = 0;
++  uint64_t file_size = 0;
++  uint64_t n_kv = 0;
++  uint64_t n_tensors = 0;
++  bool has_split = false;
++  uint32_t split_no = 0;
++  uint32_t split_count = 0;
++  bool has_split_tensors = false;
++  uint64_t split_tensors = 0;
++  bool has_arch = false;
++  std::string architecture;
++  bool has_engram_table = false;
++  uint32_t engram_type = 0;
++  std::vector<uint64_t> engram_dims;
++};
++
++/* The layout the engine should open. */
++struct LayoutPlan {
++  /* Backbone shards in split order, Engram shard excluded. */
++  std::vector<std::string> backbone;
++  /* Path of the shard holding kEngramTableTensor. */
++  std::string engram;
++  /* 0-based position of that shard in the split. */
++  uint32_t engram_index = 0;
++  uint32_t shard_count = 0;
++  /* True when the table happens to be the last shard (upstream layout). */
++  bool engram_is_last = false;
++};
++
++/* Reads a shard's GGUF header. Returns false and fills `error` on failure. */
++bool ScanShard(const std::string& path, ShardHeader* out, std::string* error);
++
++/* Probes every shard and decides backbone vs Engram. Returns false and fills
++ * `error` when the structure is unsupported, ambiguous or inconsistent. */
++bool DiscoverLayout(const std::vector<std::string>& shards, LayoutPlan* out,
++                    std::string* error);
++
++/* True for GGUF tensor types a DeepSeek V4.1 Engram table may use. */
++bool EngramTypeSupported(uint32_t type);
++
++}  // namespace deepriver
++
++#endif  // DEEPRIVER_RUNTIME_SHARD_LAYOUT_H_
+diff --git a/src/models/deepseek41flash/tests/shard_layout_test.cpp b/src/models/deepseek41flash/tests/shard_layout_test.cpp
+new file mode 100644
+index 0000000..f77501a
+--- /dev/null
++++ b/src/models/deepseek41flash/tests/shard_layout_test.cpp
+@@ -0,0 +1,326 @@
++// DeepRiver GGUF shard-layout discovery: regression tests for the Engram
++// table position. Builds tiny synthetic GGUFs and checks that discovery finds
++// the table by tensor name, for both upstream (table last) and AtomicChat
++// (table in shard 3 of 7) layouts, and that every inconsistent structure is
++// rejected with an error instead of being guessed.
++#include <unistd.h>
++
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++#include "runtime/shard_layout.h"
++
++namespace {
++
++int failures = 0;
++
++void Expect(bool condition, const std::string& what) {
++  if (!condition) {
++    std::fprintf(stderr, "FAIL: %s\n", what.c_str());
++    ++failures;
++  }
++}
++
++void PutU16(std::vector<std::uint8_t>& out, std::uint16_t v) {
++  out.push_back(static_cast<std::uint8_t>(v));
++  out.push_back(static_cast<std::uint8_t>(v >> 8));
++}
++void PutU32(std::vector<std::uint8_t>& out, std::uint32_t v) {
++  for (int i = 0; i < 4; ++i) out.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
++}
++void PutU64(std::vector<std::uint8_t>& out, std::uint64_t v) {
++  for (int i = 0; i < 8; ++i) out.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
++}
++void PutString(std::vector<std::uint8_t>& out, const std::string& s) {
++  PutU64(out, s.size());
++  out.insert(out.end(), s.begin(), s.end());
++}
++
++struct TensorSpec {
++  std::string name;
++  std::uint32_t type = 20;  // IQ4_NL
++  std::uint64_t dim0 = 256;
++  std::uint64_t dim1 = 4096;
++};
++
++struct ShardSpec {
++  std::vector<std::string> kv_extra;  // raw KV bytes are added by the caller
++  bool arch = false;
++  bool split = true;
++  std::uint32_t split_no = 0;
++  std::uint32_t split_count = 1;
++  bool split_tensors = true;
++  std::uint64_t split_tensors_count = 0;
++  std::vector<TensorSpec> tensors;
++};
++
++// Serializes a GGUF v3 header (no metadata payload beyond what the test sets).
++std::vector<std::uint8_t> Gguf(const ShardSpec& spec) {
++  std::vector<std::uint8_t> kv;
++  std::uint64_t n_kv = 0;
++  for (const std::string& raw : spec.kv_extra) {
++    kv.insert(kv.end(), raw.begin(), raw.end());
++    ++n_kv;
++  }
++  if (spec.arch) {
++    PutString(kv, "general.architecture");
++    PutU32(kv, 8);
++    PutString(kv, "deepseek41");
++    ++n_kv;
++  }
++  if (spec.split) {
++    PutString(kv, "split.no");
++    PutU32(kv, 2);  // uint16
++    PutU16(kv, static_cast<std::uint16_t>(spec.split_no));
++    PutString(kv, "split.count");
++    PutU32(kv, 2);
++    PutU16(kv, static_cast<std::uint16_t>(spec.split_count));
++    n_kv += 2;
++  }
++  if (spec.split_tensors) {
++    PutString(kv, "split.tensors.count");
++    PutU32(kv, 4);  // uint32
++    PutU32(kv, static_cast<std::uint32_t>(spec.split_tensors_count));
++    ++n_kv;
++  }
++
++  std::vector<std::uint8_t> out;
++  PutU32(out, 0x46554747);  // "GGUF"
++  PutU32(out, 3);
++  PutU64(out, spec.tensors.size());
++  PutU64(out, n_kv);
++  out.insert(out.end(), kv.begin(), kv.end());
++  std::uint64_t offset = 0;
++  for (const TensorSpec& t : spec.tensors) {
++    PutString(out, t.name);
++    PutU32(out, 2);
++    PutU64(out, t.dim0);
++    PutU64(out, t.dim1);
++    PutU32(out, t.type);
++    PutU64(out, offset);
++    offset += 32;
++  }
++  out.resize((out.size() + 31) / 32 * 32 + offset, 0);
++  return out;
++}
++
++std::string WriteTemp(const std::vector<std::uint8_t>& bytes) {
++  char path[] = "/tmp/ds41_shard_layout_XXXXXX";
++  const int fd = mkstemp(path);
++  if (fd < 0 || write(fd, bytes.data(), bytes.size()) !=
++                    static_cast<ssize_t>(bytes.size())) {
++    std::perror("ds41 shard_layout_test: temp file");
++    std::exit(1);
++  }
++  close(fd);
++  return std::string(path);
++}
++
++// Writes the split to temp files; returns their paths.
++std::vector<std::string> WriteSplit(const std::vector<ShardSpec>& specs) {
++  std::vector<std::string> paths;
++  for (const ShardSpec& spec : specs) paths.push_back(WriteTemp(Gguf(spec)));
++  return paths;
++}
++
++void Remove(const std::vector<std::string>& paths) {
++  for (const std::string& p : paths) unlink(p.c_str());
++}
++
++ShardSpec Backbone(std::uint32_t no, std::uint32_t count,
++                   std::uint64_t total_tensors) {
++  ShardSpec s;
++  s.arch = no == 0;
++  s.split_no = no;
++  s.split_count = count;
++  s.split_tensors_count = total_tensors;
++  s.tensors.push_back({"blk.0.attn_norm.weight", 0, 5120, 1});
++  return s;
++}
++
++ShardSpec Engram(std::uint32_t no, std::uint32_t count,
++                 std::uint64_t total_tensors, std::uint64_t rows = 768022850,
++                 std::uint32_t type = 20) {
++  ShardSpec s;
++  s.split_no = no;
++  s.split_count = count;
++  s.split_tensors_count = total_tensors;
++  s.tensors.push_back({"per_layer_token_embd.weight", type, 256, rows});
++  return s;
++}
++
++// Upstream layout: table is the last shard.
++void EngramLast() {
++  std::vector<ShardSpec> specs = {Backbone(0, 3, 3), Backbone(1, 3, 3),
++                                  Engram(2, 3, 3)};
++  const std::vector<std::string> paths = WriteSplit(specs);
++  deepriver::LayoutPlan plan;
++  std::string error;
++  Expect(deepriver::DiscoverLayout(paths, &plan, &error), "engram-last loads");
++  Expect(plan.engram_is_last, "engram-last is flagged as last");
++  Expect(plan.engram_index == 2, "engram-last index");
++  Expect(plan.backbone.size() == 2, "engram-last backbone count");
++  Remove(paths);
++}
++
++// AtomicChat 1214 layout: seven shards, metadata-only shard 1, output head in
++// shard 2, table in shard 3.
++void EngramThird() {
++  std::vector<ShardSpec> specs;
++  ShardSpec meta = Backbone(0, 7, 6);
++  meta.tensors.clear();
++  specs.push_back(meta);
++  specs.push_back(Backbone(1, 7, 6));
++  specs.push_back(Engram(2, 7, 6));
++  specs.push_back(Backbone(3, 7, 6));
++  specs.push_back(Backbone(4, 7, 6));
++  specs.push_back(Backbone(5, 7, 6));
++  specs.push_back(Backbone(6, 7, 6));
++  const std::vector<std::string> paths = WriteSplit(specs);
++  deepriver::LayoutPlan plan;
++  std::string error;
++  Expect(deepriver::DiscoverLayout(paths, &plan, &error),
++         "AtomicChat layout loads: " + error);
++  Expect(plan.engram_index == 2, "AtomicChat table is shard 3");
++  Expect(!plan.engram_is_last, "AtomicChat table is not last");
++  Expect(plan.backbone.size() == 6, "AtomicChat backbone count");
++  Expect(plan.backbone[0] == paths[0] && plan.backbone[1] == paths[1] &&
++             plan.backbone[2] == paths[3],
++         "AtomicChat backbone keeps split order and drops the table");
++  Remove(paths);
++}
++
++void MissingEngram() {
++  std::vector<ShardSpec> specs = {Backbone(0, 2, 2), Backbone(1, 2, 2)};
++  const std::vector<std::string> paths = WriteSplit(specs);
++  deepriver::LayoutPlan plan;
++  std::string error;
++  Expect(!deepriver::DiscoverLayout(paths, &plan, &error),
++         "a split without an Engram table is rejected");
++  Expect(error.find("no shard holds") != std::string::npos, "missing message");
++  Remove(paths);
++}
++
++void AmbiguousEngram() {
++  std::vector<ShardSpec> specs = {Backbone(0, 3, 4), Engram(1, 3, 4),
++                                  Engram(2, 3, 4)};
++  const std::vector<std::string> paths = WriteSplit(specs);
++  deepriver::LayoutPlan plan;
++  std::string error;
++  Expect(!deepriver::DiscoverLayout(paths, &plan, &error),
++         "two Engram tables are rejected");
++  Expect(error.find("ambiguous") != std::string::npos, "ambiguous message");
++  Remove(paths);
++}
++
++void EngramWithExtraTensor() {
++  ShardSpec table = Engram(1, 2, 3);
++  table.tensors.push_back({"output.weight", 13, 5120, 129280});
++  std::vector<ShardSpec> specs = {Backbone(0, 2, 3), table};
++  const std::vector<std::string> paths = WriteSplit(specs);
++  deepriver::LayoutPlan plan;
++  std::string error;
++  Expect(!deepriver::DiscoverLayout(paths, &plan, &error),
++         "a table shard with other tensors is rejected");
++  Expect(error.find("table-only shard") != std::string::npos,
++         "table-only message");
++  Remove(paths);
++}
++
++void SplitNumberMismatch() {
++  std::vector<ShardSpec> specs = {Backbone(0, 3, 3), Backbone(2, 3, 3),
++                                  Engram(1, 3, 3)};
++  const std::vector<std::string> paths = WriteSplit(specs);
++  deepriver::LayoutPlan plan;
++  std::string error;
++  Expect(!deepriver::DiscoverLayout(paths, &plan, &error),
++         "split.no out of order is rejected");
++  Expect(error.find("split.no") != std::string::npos, "split.no message");
++  Remove(paths);
++}
++
++void SplitCountMismatch() {
++  std::vector<ShardSpec> specs = {Backbone(0, 4, 3), Backbone(1, 4, 3),
++                                  Engram(2, 4, 3)};
++  const std::vector<std::string> paths = WriteSplit(specs);
++  deepriver::LayoutPlan plan;
++  std::string error;
++  Expect(!deepriver::DiscoverLayout(paths, &plan, &error),
++         "a declared shard count that does not match the paths is rejected");
++  Expect(error.find("declares 4 shards") != std::string::npos,
++         "split count message");
++  Remove(paths);
++}
++
++void TensorCountMismatch() {
++  std::vector<ShardSpec> specs = {Backbone(0, 3, 99), Backbone(1, 3, 99),
++                                  Engram(2, 3, 99)};
++  const std::vector<std::string> paths = WriteSplit(specs);
++  deepriver::LayoutPlan plan;
++  std::string error;
++  Expect(!deepriver::DiscoverLayout(paths, &plan, &error),
++         "a split.tensors.count that disagrees with the shards is rejected");
++  Expect(error.find("tensors but the split declares") != std::string::npos,
++         "tensor count message");
++  Remove(paths);
++}
++
++void BadEngramType() {
++  std::vector<ShardSpec> specs = {
++      Backbone(0, 2, 2),
++      Engram(1, 2, 2, /*rows=*/768022850, /*type=*/0 /* F32 */)};
++  const std::vector<std::string> paths = WriteSplit(specs);
++  deepriver::LayoutPlan plan;
++  std::string error;
++  Expect(!deepriver::DiscoverLayout(paths, &plan, &error),
++         "an F32 Engram table is rejected");
++  Expect(error.find("unsupported GGUF type") != std::string::npos,
++         "type message");
++  Remove(paths);
++}
++
++void OnlyEngram() {
++  std::vector<ShardSpec> specs = {Engram(0, 1, 1)};
++  const std::vector<std::string> paths = WriteSplit(specs);
++  deepriver::LayoutPlan plan;
++  std::string error;
++  Expect(!deepriver::DiscoverLayout(paths, &plan, &error),
++         "a lone Engram file is rejected");
++  Remove(paths);
++}
++
++void NotGguf() {
++  std::vector<std::uint8_t> bytes = {'N', 'O', 'P', 'E'};
++  const std::string path = WriteTemp(bytes);
++  deepriver::ShardHeader header;
++  std::string error;
++  Expect(!deepriver::ScanShard(path, &header, &error), "non-GGUF is rejected");
++  Expect(error.find("not a GGUF file") != std::string::npos, "magic message");
++  unlink(path.c_str());
++}
++
++}  // namespace
++
++int main() {
++  EngramLast();
++  EngramThird();
++  MissingEngram();
++  AmbiguousEngram();
++  EngramWithExtraTensor();
++  SplitNumberMismatch();
++  SplitCountMismatch();
++  TensorCountMismatch();
++  BadEngramType();
++  OnlyEngram();
++  NotGguf();
++  if (failures != 0) {
++    std::fprintf(stderr, "%d shard-layout test(s) failed\n", failures);
++    return 1;
++  }
++  std::printf("shard_layout: all tests passed\n");
++  return 0;
++}
+-- 
+2.53.0
+

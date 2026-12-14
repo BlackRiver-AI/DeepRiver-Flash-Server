@@ -1,0 +1,149 @@
+# Build
+
+DeepRiver builds upstream Gufo (pinned) patched by `patches/`, for `gfx1151`,
+with only the `deepseek41flash` model extension enabled. The build is isolated
+in `build/`; nothing is installed system-wide.
+
+> This session did **not** run the full build: the host is missing ICU and
+> libwebp development headers, and compiling a 300-file HIP tree while ComfyUI
+> works was not authorised. `scripts/bootstrap-deps.sh` prepares the headers
+> locally so the build can be run when the machine is idle.
+
+---
+
+## 1. Host requirements
+
+Already present on this machine:
+
+| Requirement | Found |
+| --- | --- |
+| Ubuntu | 26.04.1 |
+| Kernel | 7.0.0-48 |
+| ROCm | 10.0 at `/opt/rocm` (HIP 7.15, clang 23) |
+| GPU | Radeon 8060S, `gfx1151`, 122.8 GiB unified |
+| CMake / Ninja | 4.2.3 / present |
+| Rust | rustup toolchain 1.98.1 (no default set) |
+| ICU / libwebp runtime | present |
+| ICU / libwebp **headers** | **missing** |
+| OpenSSL, uuid headers | present |
+
+`scripts/bootstrap-deps.sh` downloads the matching `libicu-dev` and
+`libwebp-dev` packages with `apt-get download` (no sudo) and unpacks them under
+`deps/sysroot`, rewriting their pkg-config prefixes. `scripts/write-deps-env.sh`
+generates `deps/env.sh`, used **only** at build time.
+
+If you prefer a system-wide install instead:
+
+```sh
+sudo apt install libicu-dev libwebp-dev
+```
+
+(Not run by this project.)
+
+---
+
+## 2. Build
+
+```sh
+cd /opt/deepriver
+
+scripts/bootstrap-deps.sh       # project-local headers (no sudo)
+scripts/prepare-source.sh       # vendor/gufo + patches -> build/src
+scripts/build.sh                # cmake configure + build + install -> bin/gufo
+```
+
+Optional:
+
+```sh
+JOBS=16 scripts/build.sh             # parallelism (default min(nproc/2, 8))
+BUILD_TESTS=1 scripts/build.sh       # also build CTest binaries
+ROCM_PREFIX=/opt/rocm scripts/build.sh
+```
+
+What `build.sh` configures:
+
+```
+-DCMAKE_BUILD_TYPE=RelWithDebInfo
+-DENGINE_ENABLE_HIP=ON
+-DCMAKE_HIP_ARCHITECTURES=gfx1151
+-DGUFO_EXTENSIONS=deepseek41flash
+-DBUILD_TESTING=OFF
+-DCMAKE_INSTALL_PREFIX=<project>
+```
+
+`GUFO_EXTENSIONS=deepseek41flash` keeps the build to the DeepSeek provider and
+avoids the audio/image/video extension dependencies. The core still needs ICU
+and libwebp.
+
+The build finishes with `gufo --version`, an `ldd` check for unresolved
+libraries, and `build/BUILD-INFO` recording host, ROCm path, HIP arch, jobs and
+the upstream commit.
+
+---
+
+## 3. Pinning and patch workflow
+
+`vendor/gufo` is a checkout at:
+
+```
+commit adb90a3618869d27ec94d10908324d899527f7b2
+version 0.42.0 (2026-12-14)
+```
+
+`vendor/UPSTREAM` records this plus the reference extension
+(`franzmoca/ds41-gufo-extension` @ `1475651`) and the licenses.
+
+`prepare-source.sh` copies the vendor tree (without `.git`) to `build/src`,
+applies every `patches/*.patch` with `patch -p1`, rejects any `.rej`, and writes
+`build/src/.deepriver-source.json` with the commit and patch hashes. It is
+idempotent.
+
+To update upstream:
+
+```sh
+cd vendor/gufo && git fetch --depth 1 origin main && git checkout <new-commit>
+cd ../.. && # update vendor/UPSTREAM
+patch -p1 -d build/src < patches/0001-....patch   # test the series
+```
+
+Never edit `build/src` by hand; edit the patch series.
+
+---
+
+## 4. Tests
+
+CPU-only, no dependencies, no model load:
+
+```sh
+scripts/test-loader.sh
+```
+
+It applies the patch series to a throwaway copy, compiles
+`runtime/shard_layout.cpp` and `tests/shard_layout_test.cpp` with plain g++,
+runs the ten-case suite, and then runs the same discovery against the real
+1214 shards if `MODEL_ROOT` is set.
+
+With a full build:
+
+```sh
+cd build/out && ctest -R deepseek41flash.shard_layout --output-on-failure
+```
+
+The upstream GPU test binaries are built only with `BUILD_TESTS=1` and are not
+run by this project.
+
+---
+
+## 5. Troubleshooting
+
+| Symptom | Cause / fix |
+| --- | --- |
+| `ICU/libwebp development files missing` | run `scripts/bootstrap-deps.sh` |
+| `CMake could not find ROCm` | `ROCM_PREFIX=/opt/rocm scripts/build.sh` or `-DCMAKE_PREFIX_PATH` |
+| `hipcc` picks system clang | build.sh already passes `/opt/rocm/llvm/bin/clang++` |
+| `cargo: no default toolchain` | build.sh selects the first rustup toolchain automatically |
+| `unresolved shared libraries` | ICU/webp runtime missing; check `ldd bin/gufo` |
+| out-of-disk while building | build tree needs roughly 10–15 GB |
+
+Do not run the server as part of a build fix. Compilation success is not
+permission to load the model.
