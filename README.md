@@ -102,13 +102,19 @@ scripts/build.sh               # gfx1151 release build -> bin/gufo
 ./stop.sh
 ```
 
-For the first authorised run use the pinned validation shape:
+The default configuration is the full stack: native 1M context, DSpark,
+BF16 vision, expert streaming and a dynamically calculated maximum expert
+cache. `./start.sh` prints every resolved allocation and the actual cache size,
+then asks for confirmation.
 
 ```sh
-./start.sh --config config/deepriver.validation.env --wait
+./start.sh                 # full stack, asks you to type "start"
+./start.sh --yes --wait    # non-interactive
 ```
 
-`start.sh --yes` is the non-interactive form. There is no auto-tuning, no
+Conservative fallbacks (32K/safe, or the safe/balanced/performance profiles)
+live in `config/deepriver.validation.env` and `config/deepriver.env`, to
+isolate a bottleneck without touching model quality. There is no auto-tuning, no
 automatic process killing and no public binding by default.
 
 ---
@@ -143,10 +149,10 @@ Build output lives in `build/` and `bin/`; logs, cache and PID/identity files in
 | SSD Engram row reads | yes (upstream) | code reviewed | **no** |
 | All 384 experts, no pruning | yes | yes | **no** |
 | Expert streaming + cache | yes (upstream) | code reviewed | **no** |
-| DSpark drafter | yes (upstream) | metadata/shape match | **no** |
-| Vision projector | yes (upstream) | metadata/tensor match | **no** |
+| DSpark drafter | yes, enabled by default | metadata/shape match | **no** |
+| Vision projector | yes, enabled by default | metadata/tensor match | **no** |
 | Native tool calls (DSML) | yes (upstream) | template ↔ parser match | **no** |
-| 1M context | native config | KV accounting computed | **no** |
+| 1M context | default `CONTEXT=1048576` | KV accounting computed | **no** |
 | OpenAI + Anthropic API | yes (upstream) | documented endpoints | **no** |
 | Build for gfx1151 | yes | binary built + verified (`--version`, `ldd`, gfx1151 objects) | server not started |
 
@@ -161,10 +167,11 @@ this checkpoint; no tokens/s figure is claimed anywhere in this repository.
   first-run shape is pinned in `config/deepriver.validation.env`.
 * Preflight refuses to start when ComfyUI (or > 4 GiB of foreign GTT) is
   present, unless `ALLOW_COEXIST=1`/`--allow-coexist` is passed deliberately.
-* The default profile (`safe`) caps the expert cache at 32 GiB and keeps at
-  least 16 GiB (or 12 % of RAM) for the rest of the system. `balanced` (64 GiB),
-  `performance` (85 GiB) and `maximum` (dynamic) are explicit choices and are
-  still limited by live memory.
+* The default profile (`maximum`) computes the cache from live `MemAvailable`
+  and the GTT ceiling after every allocation, keeping 4 GiB of host headroom and
+  2 GiB of GTT reserve. `safe` (32 GiB), `balanced` (64 GiB) and `performance`
+  (85 GiB) remain available as fallbacks.
+* No profile prunes experts, merges experts or lowers Engram precision.
 * `stop.sh` validates PID **and** process start time **and** recorded binary
   before signalling; it never uses `killall`, `pkill` or group kills.
 * No model file is ever modified, repacked or requantized.
@@ -180,6 +187,7 @@ this checkpoint; no tokens/s figure is claimed anywhere in this repository.
 * [docs/OPERATIONS.md](docs/OPERATIONS.md) — config, API, OpenCode, stop
 * [docs/VALIDATION.md](docs/VALIDATION.md) — Phase A/B programme
 * [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — measurement protocol
+* [docs/METRICS.md](docs/METRICS.md) — runtime statistics and known gaps
 * [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md) — licenses and attribution
 
 License: MIT for this repository's own code; the vendored engine and the model

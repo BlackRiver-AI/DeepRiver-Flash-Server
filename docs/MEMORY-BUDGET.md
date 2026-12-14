@@ -1,10 +1,11 @@
 # Memory budget
 
-Strix Halo has 128 GB of unified memory shared by CPU, GPU and everything else.
-There is no VRAM pool to fill: every GPU buffer is host memory, and a ComfyUI
-job competes with the expert cache directly.
+Strix Halo has 128 GB of unified memory. There is no VRAM pool to fill: every
+GPU buffer is host RAM, and a ComfyUI job competes with the expert cache
+directly. The number that matters is therefore computed at every start, not
+stored in a file.
 
-All numbers below are computed from the local GGUF metadata by
+All figures come from the local GGUF metadata and the live host, via
 `tools/memory_budget.py`; none is a benchmark.
 
 ---
@@ -14,143 +15,133 @@ All numbers below are computed from the local GGUF metadata by
 | Component | Size | Resident? |
 | --- | ---: | --- |
 | Backbone tensors (1042) | 128.89 GiB | partly |
-| — routed experts (120 tensors, 384/layer × 40) | 123.00 GiB | streamed |
-| — dense + shared experts + head | 5.88 GiB | device, except the embedding |
-| — token embedding (dequantized row by row) | 0.42 GiB | host mapping |
+| — routed experts (384 × 40 × 3) | 123.00 GiB | streamed |
+| — dense + shared experts + head | 5.88 GiB | device, minus the embedding |
+| — token embedding (row-decoded) | 0.42 GiB | host mapping |
 | Engram table (IQ4_NL) | 103.00 GiB | **never** (row reads) |
-| DSpark drafter | 7.92 GiB | optional |
-| Vision projector | 0.93 GiB | optional |
+| DSpark drafter | 7.92 GiB | default on |
+| Vision projector | 0.93 GiB | default on |
 
-Expert granularity: 123.00 GiB / (40 × 384) ≈ **8.2 MiB per expert per layer**;
-one whole layer is ≈ 3.07 GiB. The class-LRU cache can hold whole experts only.
-
-Engram rows are 144 bytes (IQ4_NL, 256 values). At 48 bucket reads per token the
-table contributes SSD traffic, not model memory.
+Expert granularity: 123.00 / (40 × 384) ≈ **8.2 MiB per expert per layer**;
+one layer is ≈3.07 GiB. Engram rows are 144 bytes; at 48 bucket reads per token
+the table costs NVMe traffic, not model memory.
 
 ---
 
-## 2. Fixed footprint
+## 2. Two ceilings, one cache
 
-These costs exist whenever the corresponding feature is enabled:
+The default (`maximum`) resolves the expert cache as:
 
-| Component | Text | +DSpark | +Vision | +both |
-| --- | ---: | ---: | ---: | ---: |
-| Dense weights (device) | 5.46 | 5.46 | 5.46 | 5.46 |
-| Router BF16 copy | 0.15 | 0.15 | 0.15 | 0.15 |
-| Prefill scratch (2048 batch) | 3.20 | 3.20 | 3.20 | 3.20 |
-| Drafter weights + draft scratch | — | 8.42 | — | 8.42 |
-| Vision tower | — | — | 0.91 | 0.91 |
-| KV at 32K | 0.04 | 0.04 | 0.04 | 0.04 |
-| KV at 1M | 1.14 | 1.14 | 1.14 | 1.14 |
-| **Total at 32K** | **8.84** | **17.26** | **9.75** | **18.17** |
-| **Total at 1M** | **9.95** | **18.37** | **10.85** | **19.27** |
+```
+device_fixed = dense + routers + KV(sessions, context) + prefill/score workspace
+             + DSpark + vision + Engram staging
+host_fixed   = device_fixed + RAM prompt cache + process overhead
 
-KV is 1,162 B/token: 38 MB at 32K, 151 MB at 128K, 1.14 GiB at the native 1M.
+host_room = MemAvailable − host_fixed − host headroom (4 GiB)
+gtt_room  = gtt_total − foreign GTT − device_fixed − GTT reserve (2 GiB)
+
+cache = max(0, min(host_room, gtt_room))          # maximum profile
+cache = min(cache, profile cap)                   # safe/balanced/performance
+```
+
+* `MemAvailable` already nets out other processes and reclaimable page cache,
+  so only **our** non-reclaimable allocations are subtracted from it.
+* GTT (112 GiB here) is a separate hardware ceiling on GPU-mapped buffers;
+  foreign GTT is subtracted there once. Taking `min()` of two ceilings is not
+  double counting — neither is subtracted twice.
+* Engram page cache is reclaimable and is **not** subtracted.
+* No profile changes the model: all 384 experts, the IQ4_NL Engram, the
+  backbone and the KV layout are untouched. Only residency changes.
 
 ---
 
-## 3. Profiles
+## 3. Estimated allocations (default configuration)
 
-The profile decides the host headroom and the cache cap; the actual cache is
-also limited by what is really available.
+Full stack, 1,048,576 tokens, one session, DSpark and vision on:
 
-| Profile | Host headroom | Proposed cache cap | Intent |
+| Allocation | GiB | Class |
+| --- | ---: | --- |
+| Dense weights (device) | 5.46 | device |
+| Router BF16 copy | 0.15 | device |
+| KV cache (1 × 1M, FP4-compressed) | 1.14 | device |
+| Prefill + score workspace (2048 batch) | 2.45 | device |
+| DSpark drafter + draft head + scratch | 8.42 | device |
+| Vision projector + encoder scratch | 1.41 | device |
+| Engram staging (pinned, double-buffered) | 0.06 | host |
+| RAM prompt cache (explicit) | 4.00 | host |
+| Process overhead | 1.00 | host |
+| Host headroom | 4.00 | reserve |
+| GTT reserve | 2.00 | reserve |
+
+On this host, with ComfyUI idle but resident (113.6 GiB available), the
+resolved cache is **85.5 GiB (69.5 % of the experts, ≈10,700 rows)**, limited
+by the host. With the machine fully idle (118 GiB) it reaches **89.9 GiB
+(73.1 %)** and becomes GTT-bound. That is the practical maximum: the remaining
+33 GiB of experts are streamed from the SSD by design.
+
+KV is 1,162 B/token thanks to FP4 compression: 38 MB at 32K, 151 MB at 128K,
+1.14 GiB at the native 1M. Long context is cheap here; prefill time is not.
+
+---
+
+## 4. Profiles
+
+A cap is a **ceiling, never an allocation**. Every profile is still resolved
+against the live host and GTT ceilings.
+
+| Profile | Headroom | Cap | Intent |
 | --- | ---: | ---: | --- |
-| `safe` (default) | max(16 GiB, 12 % RAM) | 32 GiB | desktop, browser, ComfyUI coexist |
-| `balanced` | 8 GiB | 64 GiB | dedicated use, light desktop |
-| `performance` | 6 GiB | 85 GiB | exclusive machine, maximum residency |
-| `maximum` | 4 GiB | none | fully dynamic: whatever is left |
+| `safe` | max(16 GiB, 12 % RAM) | 32 GiB | fallback: desktop/ComfyUI coexist |
+| `balanced` | 8 GiB | 64 GiB | fallback: dedicated use, light desktop |
+| `performance` | 6 GiB | 85 GiB | fallback: exclusive machine |
+| `maximum` (default) | 4 GiB | none | full stack at the calculated maximum |
 
-A cap is a **ceiling, never an allocation**. The real cache is always
-
-```
-min(cap, MemAvailable − fixed footprint − headroom)
-```
-
-where the fixed footprint includes the enabled features, context and sessions.
-`maximum` has no ceiling, so it is computed entirely from the live state; it is
-the profile to choose only when DeepRiver owns the machine.
-
-Expert-cache capacity with DSpark **and** vision, 32K context, by free memory
-(arithmetic from `tools/memory_budget.py`, not measurements):
+Resolved cache with the full 1M + DSpark + vision stack, by free memory:
 
 | MemAvailable | safe | balanced | performance | maximum |
 | ---: | ---: | ---: | ---: | ---: |
-| 110 GiB | 32.0 | 64.0 | 85.0 | 87.8 |
-| 90 GiB | 32.0 | 63.8 | 65.8 | 67.8 |
-| 70 GiB | 32.0 | 43.8 | 45.8 | 47.8 |
-| 50 GiB | 15.8 | 23.8 | 25.8 | 27.8 |
+| 118 GiB | 32.0 | 64.0 | 85.0 | 89.9 |
+| 100 GiB | 32.0 | 64.0 | 69.9 | 71.9 |
+| 80 GiB | 32.0 | 47.9 | 49.9 | 51.9 |
 
-With today's ComfyUI load (MemAvailable 33 GiB, both features enabled) even
-`performance` resolves to 18.3 GiB, not 85 — the formula, not the label,
-decides.
-
-With 60–80 GiB of GTT already used by another job, even `safe` leaves a small
-cache; the preflight refuses to start beside ComfyUI unless coexistence is
-explicitly authorised, because the cache would thrash the SSD.
-
-At 32K the default profile keeps 32 GiB of experts resident (26 % of 123 GiB,
-≈4,000 expert-layer rows). Expect a cold cache after every restart: the first
-requests read experts from the NVMe and the hit rate rises as a conversation
-reuses its experts.
+The conservative fallbacks remain available with `MEMORY_PROFILE=safe`
+(or `--config config/deepriver.validation.env`, which also pins 32K and disables
+DSpark/vision) to isolate a bottleneck without touching model quality.
 
 ---
 
-## 4. How the number is derived
+## 5. Why the default keeps 4 GiB + 2 GiB
 
-```
-cache = MemAvailable
-      − dense − routers − scratch − KV(sessions, context)
-      − drafter − vision
-      − headroom(profile)
-        capped by profile and by (MemAvailable − fixed − 4 GiB)
-```
+The default is the aggressive profile you asked for, but not a blind one:
 
-* `MemAvailable` is read from `/proc/meminfo` at preflight and again by the
-  engine at startup (`HostAvailableBytes`).
-* An explicit `EXPERT_CACHE_BYTES` overrides the profile cap but is still
-  refused when it would leave less than 4 GiB to the host.
-* The engine additionally warns when `CmaFree` is large (Ubuntu 26.04 KHO
-  scratch), because CMA memory cannot hold GPU buffers. This host reports
-  `CmaFree: 0`.
+* 4 GiB of host headroom covers the desktop, the SSH session and the kernel
+  while a 1M-token prefill allocates its workspaces.
+* 2 GiB of GTT reserve keeps the last GPU allocations away from the hard GTT
+  limit, where amdgpu failures would surface as `device_lost`.
+* The RAM prompt cache is pinned at 4 GiB instead of the engine's auto
+  (half of free RAM, up to 32 GiB), so it cannot silently evict 30 GiB of
+  experts. It still holds several long agent checkpoints.
+* The engine re-checks memory at startup and its own expert-cache sizing
+  applies the same headroom, so a stale preflight cannot overcommit.
 
-## 5. Host observations
+If the first full run shows pressure (swap growth, stalls), the documented
+fallbacks are one config line away; nothing about the model changes.
 
-Taken on this machine, read-only, while ComfyUI was working:
+---
+
+## 6. Host observations used here
+
+Read-only, on this machine:
 
 | Metric | Value |
 | --- | --- |
 | MemTotal | 122.8 GiB |
-| MemAvailable | 40–90 GiB (varies with the ComfyUI job) |
-| GTT total / used | 112 GiB / 24–60 GiB |
-| VRAM aperture | 512 MiB (407 MiB used by the display/ComfyUI) |
-| Free disk | ~336 GiB (model already present) |
+| MemAvailable | 80–114 GiB depending on other workloads |
+| GTT total / used | 112.0 GiB / 0.5–68 GiB |
+| VRAM aperture | 512 MiB (display) |
+| Free disk | ~335 GiB |
+| `CmaFree` | 0 |
 
-The wide GTT variance is exactly why the scripts re-measure at every start
-instead of trusting a stored number.
-
-## 6. What is not accounted as "free"
-
-* Page cache for the 0.42 GiB token embedding and any Engram rows that happen
-  to be cached; `fadvise(RANDOM)` keeps this bounded.
-* Kernel and driver overhead below `MemAvailable`.
-* The desktop session (several GiB) — covered by the profile headroom.
-* ComfyUI's residency if it runs beside DeepRiver — hence the coexistence gate.
-
-## 7. Practical guidance
-
-* Start with the `safe` profile and 32K context. Watch the `safe` headroom: the
-  desktop must stay responsive during long prefills.
-* `balanced` (64 GiB) is the first step up once other GPU work is idle.
-* `performance` (85 GiB) is for a machine DeepRiver owns; it still needs ~6 GiB
-  of headroom and leaves little for a desktop.
-* `maximum` computes the ceiling from live memory and 4 GiB of headroom; use it
-  only with explicit intent, never unattended.
-* None of these profiles changes model quality: all 384 experts stay, the
-  IQ4_NL Engram stays, and the cache only decides how many experts are resident
-  versus streamed.
-* 1M context costs only ~1.1 GiB of KV; the expensive part at long context is
-  prefill time, not memory.
-* If the cache is under ~8 GiB, streaming becomes SSD-bound and the value of
-  the 1214 checkpoint over a smaller build is questionable; stop other work
-  first.
+The preflight refuses to start beside ComfyUI or > 4 GiB of foreign GTT
+unless `--allow-coexist` is passed, because the resolved cache collapses to a
+few GiB in that state and the SSD becomes the bottleneck.

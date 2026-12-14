@@ -96,6 +96,8 @@ set +a
 : "${VISION_ENABLED:=0}"
 : "${CACHE_DISK:=$PROJECT_DIR/cache}"
 : "${CACHE_RAM_BYTES:=}"
+: "${CACHE_DISK_BYTES:=}"
+: "${LOG_PROGRESS:=0}"
 : "${SERVER_BINARY:=$PROJECT_DIR/bin/gufo}"
 : "${LOG_DIR:=$PROJECT_DIR/logs}"
 : "${RUN_DIR:=$PROJECT_DIR/run}"
@@ -201,48 +203,52 @@ PY
   exit "$PRE_RC"
 fi
 
-read -r CACHE_BYTES CACHE_GIB CACHE_PCT FIXED_GIB AVAIL_GIB HEADROOM_GIB < <("$PYTHON3" - "$PRE_JSON" <<'PYEOF'
+read -r CACHE_BYTES CACHE_GIB < <("$PYTHON3" - "$PRE_JSON" <<'PYEOF'
 import json, sys
-with open(sys.argv[1], encoding="utf-8") as f:
-    d = json.load(f)
-b, c = d["budget"]["budget"], d["budget"]["expert_cache"]
-fixed = sum(b[k] for k in ("resident_dense_gib", "router_copy_gib", "kv_cache_gib",
-                           "scratch_gib", "dspark_gib", "vision_gib"))
-print(c["bytes"], f'{c["gib"]:.2f}', f'{c["share_of_experts_pct"]:.1f}',
-      f"{fixed:.2f}", f'{b["mem_available_gib"]:.1f}', f'{b["headroom_gib"]:.1f}')
+c = json.load(open(sys.argv[1]))["budget"]["expert_cache"]
+print(c["bytes"], f'{c["gib"]:.2f}')
 PYEOF
 )
 
-if [[ "$MEMORY_PROFILE" == maximum && "$ALLOW_COEXIST" != 1 && "$ASSUME_YES" != 1 && "$DRY_RUN" != 1 ]]; then
-  say ""
-  say "WARNING: the maximum memory profile leaves only ~4 GiB to the desktop,"
-  say "ComfyUI and every other application. This is never the default."
-fi
-
-# --- effective configuration ----------------------------------------------
-
 print_config() {
-  cat <<EOF
-BlackRiver DeepRiver Flash Server -- effective configuration
-  project            $PROJECT_DIR
-  binary             $SERVER_BINARY
-  first shard        $FIRST_SHARD
-  served model       $SERVED_MODEL_NAME
-  bind               $HOST:$PORT
-  context            $CONTEXT tokens (native maximum 1048576)
-  sessions           $SESSIONS
-  memory profile     $MEMORY_PROFILE
-  expert cache       $CACHE_GIB GiB ($CACHE_PCT% of routed experts)
-  fixed footprint    $FIXED_GIB GiB (dense + routers + KV + scratch + drafter + vision)
-  host available     $AVAIL_GIB GiB  headroom kept $HEADROOM_GIB GiB
-  stream experts     $STREAM_EXPERTS
-  DSpark             $([[ ${#DSPARK_ARG[@]} -gt 0 ]] && echo "$DSPARK_MODEL" || echo off)
-  vision             $([[ ${#MMPROJ_ARG[@]} -gt 0 ]] && echo "$MMPROJ_MODEL" || echo off)
-  prompt cache disk  ${CACHE_DISK:-off}
-  thinking           $THINK  (effort: $REASONING_EFFORT)
-  log                $LOG_DIR
-EOF
+  "$PYTHON3" - "$PRE_JSON" "$SERVED_MODEL_NAME" "${CACHE_DISK:-off}" "$THINK" "$REASONING_EFFORT" <<'PYEOF'
+import json, sys
+path, served, cache_disk, think, effort = sys.argv[1:]
+d = json.load(open(path))
+cfg = d["config"]
+mb = d["budget"]
+b, m, c, alloc = mb["budget"], mb["model"], mb["expert_cache"], mb["allocations"]
+print("BlackRiver DeepRiver Flash Server -- resolved configuration")
+print(f"  binary            {cfg['binary']}")
+print(f"  served model      {served}")
+print(f"  bind              {cfg['host']}:{cfg['port']}")
+print(f"  context           {cfg['context']:,} tokens x {cfg['sessions']} session")
+print(f"  memory profile    {cfg['profile']}")
+print(f"  DSpark            {cfg['dspark'] or 'off'}")
+print(f"  vision            {cfg['mmproj'] or 'off'}")
+print(f"  disk prompt cache {cache_disk}")
+print(f"  reasoning         think={think} effort={effort}")
+print()
+print("Estimated allocations:")
+for a in alloc:
+    if a["gib"] > 0:
+        print(f"  [{a['kind']:<7}] {a['label']:<44} {a['gib']:8.2f} GiB")
+print()
+print(f"  host        MemTotal {b['mem_total_gib']:.1f}  MemAvailable {b['mem_available_gib']:.1f} GiB")
+print(f"  host room   {b['host_room_gib']:.2f} GiB after our allocations and {b['headroom_gib']:.1f} GiB headroom")
+if b["gtt_total_gib"]:
+    print(f"  gtt         total {b['gtt_total_gib']:.1f}  foreign {b['gtt_foreign_gib']:.1f}  room {b['gtt_room_gib']:.2f} GiB")
+print(f"  expert cache {c['gib']:.2f} GiB = {c['share_of_experts_pct']:.1f}% of 123.00 GiB routed experts "
+      f"(~{c['experts_equivalent']:,} rows), limited by {c['limited_by']}")
+if c["cap_gib"]:
+    print(f"  profile cap  {c['cap_gib']:.0f} GiB (ceiling, not an allocation)")
+print(f"  engram       {m['engram_on_disk_gib']:.2f} GiB on NVMe, read row by row")
+print(f"  backbone     {m['backbone_gib']:.2f} GiB (experts {m['routed_experts_gib']:.2f}, dense {m['resident_dense_gib']:.2f})")
+for warning in list(d.get("warnings", [])) + list(b.get("warnings", [])):
+    print(f"  warning      {warning}")
+PYEOF
 }
+
 
 print_config
 if [[ "$PRINT_ONLY" == 1 ]]; then
@@ -283,6 +289,8 @@ if [[ "$STREAM_EXPERTS" == 1 ]]; then CMD+=(--stream-experts); fi
 if [[ -n "$CACHE_BYTES" && "$CACHE_BYTES" != 0 ]]; then CMD+=(--expert-cache-bytes "$CACHE_BYTES"); fi
 if [[ -n "$CACHE_DISK" ]]; then CMD+=(--cache-disk "$CACHE_DISK"); fi
 if [[ -n "$CACHE_RAM_BYTES" ]]; then CMD+=(--cache-ram-bytes "$CACHE_RAM_BYTES"); fi
+if [[ -n "$CACHE_DISK_BYTES" ]]; then CMD+=(--cache-disk-bytes "$CACHE_DISK_BYTES"); fi
+if [[ "$LOG_PROGRESS" == 1 ]]; then CMD+=(--log-progress); fi
 if [[ -n "$THINK" ]]; then CMD+=(--think "$THINK"); fi
 if [[ -n "$REASONING_EFFORT" ]]; then CMD+=(--reasoning-effort "$REASONING_EFFORT"); fi
 if [[ ${#DSPARK_ARG[@]} -gt 0 ]]; then CMD+=("${DSPARK_ARG[@]}"); fi

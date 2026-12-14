@@ -117,12 +117,18 @@ def one(base: str, model: str, mode: str, args) -> dict:
             "max_tokens": args.max_tokens,
         }
         r = stream(url, payload)
-        completion = r["usage"].get("completion_tokens", r["chunks"])
+        usage = r["usage"]
+        completion = usage.get("completion_tokens", r["chunks"])
         decode_s = r["total_s"] - (r["first_token_s"] or 0)
+        drafted = usage.get("draft_tokens", 0)
+        accepted = usage.get("draft_tokens_accepted", 0)
         return {"mode": mode, "completion_tokens": completion,
                 "ttft_s": r["first_token_s"],
                 "decode_tok_s": completion / decode_s if decode_s > 0 else None,
-                "total_s": r["total_s"]}
+                "total_s": r["total_s"],
+                "draft_tokens": drafted, "draft_tokens_accepted": accepted,
+                "draft_acceptance_pct": (100.0 * accepted / drafted) if drafted else None,
+                "usage": usage}
     if mode == "endtoend":
         payload = {
             "model": model,
@@ -264,6 +270,10 @@ def main(argv=None):
         if values:
             summary = {"metric": key, "median": statistics.median(values),
                        "min": min(values), "max": max(values), "runs": len(values)}
+    acceptance = [r["draft_acceptance_pct"] for r in results
+                  if r.get("draft_acceptance_pct") is not None]
+    if acceptance:
+        summary["draft_acceptance_pct_median"] = statistics.median(acceptance)
 
     os.makedirs(RESULTS_DIR, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")

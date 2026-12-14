@@ -1,25 +1,30 @@
 #!/usr/bin/env python3
 """DeepRiver memory budget from real model metadata and live host memory.
 
-Computes what a DeepRiver run needs before anything is loaded:
+Computes, before anything is loaded, what a run needs:
 
-  resident dense weights + router copy + KV cache + prefill scratch
-  + optional DSpark drafter + optional vision projector + host headroom
+  device-resident dense weights + routers + compressed KV (full context)
+  + prefill/score workspaces + optional DSpark + optional vision
+  + Engram staging + host overhead + RAM prompt cache + host headroom
 
-and what is left for the streamed expert cache. The Engram table is *not*
-resident: it stays on the NVMe and is read row by row.
+and what is left for the streamed expert cache. Two independent ceilings are
+applied and the smaller wins:
 
-Usage:
-  tools/memory_budget.py --model-root DIR [--dspark FILE] [--mmproj FILE]
-                         --context 32768 --sessions 1 --profile safe
+  * host:  MemAvailable - (our fixed allocations) - headroom
+  * GTT:   gtt_total - foreign GPU use - (our device allocations) - reserve
 
-Profiles are fixed policy, not tuning: Safe leaves the most memory to the
-rest of the system, Maximum is only ever selected explicitly.
+MemAvailable already accounts for reclaimable page cache and for other
+processes' memory, so only our own non-reclaimable allocations are subtracted
+from it. GTT is a separate hardware ceiling on GPU-mapped buffers; foreign use
+is subtracted there once, not twice.
+
+The Engram table is never resident: it stays on NVMe and is read row by row.
 """
 
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import os
 import sys
@@ -41,12 +46,18 @@ N_INDEXER_HEAD_DIM = 128
 KV_SOURCE_LAYERS = (2, 8, 14, 20)
 INDEX_SOURCE_LAYERS = (2, 8, 14, 20, 24, 28, 32, 36)
 CANDIDATE_SOURCE_LAYER = 20
-N_SWA = 128
+N_ENGRAM_COLS = 24
 
-# FP4 compressed KV rows (v41_decode.cpp): kCompCodeBytes + kCompScaleBytes,
-# kIndexCodeBytes + kIndexScaleBytes.
+# FP4 compressed KV rows (v41_decode.cpp): code + scale bytes.
 COMP_ROW_BYTES = N_HEAD_DIM // 2 + N_HEAD_DIM // 16          # 288
 INDEX_ROW_BYTES = N_INDEXER_HEAD_DIM // 2 + N_INDEXER_HEAD_DIM // 32  # 68
+
+# Device-side fixed costs that are not derived from a tensor file.
+GTT_RESERVE_GIB = 2.0        # keep GPU allocations away from the hard limit
+HOST_OVERHEAD_GIB = 1.0      # process, tokenizer, queues, page tables
+ENGRAM_STAGING_GIB = 0.06    # pinned double buffers for 2048-token batches
+VISION_SCRATCH_GIB = 0.5     # encoder activations up to 1024 image tokens
+DSPARK_EXTRA_GIB = 0.5       # draft head (Q2) + per-batch verification scratch
 
 
 def compress_ratio(layer: int) -> int:
@@ -61,16 +72,13 @@ def kv_bytes_per_token() -> int:
         total += COMP_ROW_BYTES // compress_ratio(layer)
     for layer in INDEX_SOURCE_LAYERS:
         total += INDEX_ROW_BYTES // compress_ratio(layer)
-    # The 128-row sliding window ring is per decoder, not per token.
     return total
 
 
 PROFILES = {
     # name: (minimum host headroom GiB, proposed expert cache cap GiB or None)
-    # A cap is a ceiling, never an allocation: the real cache is also limited
-    # by MemAvailable minus the fixed footprint (weights, KV, scratch, drafter,
-    # vision) minus the headroom. "maximum" has no cap and is therefore fully
-    # dynamic.
+    # A cap is a ceiling, never an allocation: the real cache is the smaller of
+    # the host and GTT budgets, and of the cap. "maximum" has no cap.
     "safe": (16.0, 32.0),
     "balanced": (8.0, 64.0),
     "performance": (6.0, 85.0),
@@ -89,15 +97,18 @@ def meminfo() -> dict:
     return values
 
 
-def gtt_used() -> int | None:
-    import glob
-    for dev in glob.glob("/sys/class/drm/card*/device/mem_info_gtt_used"):
+def gtt() -> tuple[int, int] | tuple[None, None]:
+    for total_path in glob.glob("/sys/class/drm/card*/device/mem_info_gtt_total"):
+        device = os.path.dirname(total_path)
         try:
-            with open(dev, encoding="ascii") as f:
-                return int(f.read().strip())
+            with open(total_path, encoding="ascii") as f:
+                total = int(f.read().strip())
+            with open(os.path.join(device, "mem_info_gtt_used"), encoding="ascii") as f:
+                used = int(f.read().strip())
+            return total, used
         except OSError:
             continue
-    return None
+    return None, None
 
 
 def first_shard(model_root: str) -> str:
@@ -148,14 +159,17 @@ def main(argv=None):
     ap.add_argument("--model-root", required=True)
     ap.add_argument("--dspark")
     ap.add_argument("--mmproj")
-    ap.add_argument("--context", type=int, default=32768)
+    ap.add_argument("--context", type=int, default=1048576)
     ap.add_argument("--sessions", type=int, default=1)
     ap.add_argument("--prefill-batch", type=int, default=2048)
-    ap.add_argument("--profile", choices=sorted(PROFILES), default="safe")
+    ap.add_argument("--profile", choices=sorted(PROFILES), default="maximum")
     ap.add_argument("--expert-cache-bytes", type=int, default=None,
                     help="explicit cache size; still checked against free memory")
+    ap.add_argument("--cache-ram-bytes", type=int, default=4 * 1024 ** 3,
+                    help="RAM prompt-cache budget; competes with the expert cache")
     ap.add_argument("--available-bytes", type=int, default=None,
                     help="override MemAvailable (for planning/reporting)")
+    ap.add_argument("--gtt-reserve-gib", type=float, default=GTT_RESERVE_GIB)
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
@@ -163,48 +177,65 @@ def main(argv=None):
     mi = meminfo()
     total = mi["MemTotal"]
     available = args.available_bytes if args.available_bytes is not None else mi["MemAvailable"]
+    gtt_total, gtt_used = gtt()
 
-    # Router BF16 copy (narrow_f32_routers uploads one per layer).
-    router_bytes = N_LAYER * N_EMBD * N_EXPERT * 2
-    scratch = 2 * GIB + int(args.prefill_batch * 0.6 * MIB)
-
-    kv_per_session = args.context * kv_bytes_per_token() + args.context * 8 + MIB
-    kv_bytes = kv_per_session * args.sessions
-
+    # Device-resident pieces.
+    router_bytes = N_LAYER * N_EMBD * N_EXPERT * 2          # BF16 router copy
+    kv_bytes_per_session = args.context * kv_bytes_per_token() + args.context * 8 + MIB
+    kv_bytes = kv_bytes_per_session * args.sessions
+    # Prefill activations (~0.6 MiB/token at the 2048 default batch), the
+    # indexer score buffer (capped at 256 MiB by the engine) and a 1 GiB
+    # device reserve: the engine's own kExpertHeadroomBytes plus rows.
+    scratch_bytes = (1 * GIB) + int(args.prefill_batch * 0.6 * MIB) + (256 * MIB)
     dspark_bytes = 0
     if args.dspark:
-        d = inspect(args.dspark)
-        dspark_bytes = d["tensor_bytes"] + (512 * MIB)  # draft head + scratch
+        dspark_bytes = inspect(args.dspark)["tensor_bytes"] + int(DSPARK_EXTRA_GIB * GIB)
     vision_bytes = 0
     if args.mmproj:
-        vision_bytes = inspect(args.mmproj)["tensor_bytes"]
+        vision_bytes = inspect(args.mmproj)["tensor_bytes"] + int(VISION_SCRATCH_GIB * GIB)
+    engram_staging = int(ENGRAM_STAGING_GIB * GIB)
+    host_overhead = int(HOST_OVERHEAD_GIB * GIB)
+
+    device_fixed = (acct["resident_dense_bytes"] + router_bytes + kv_bytes
+                    + scratch_bytes + dspark_bytes + vision_bytes + engram_staging)
+    host_fixed = device_fixed + args.cache_ram_bytes + host_overhead
 
     headroom_gib, cap_gib = PROFILES[args.profile]
-    headroom = int(max(headroom_gib * GIB, 0.12 * total if args.profile == "safe" else 0))
-    fixed = (acct["resident_dense_bytes"] + router_bytes + scratch + kv_bytes
-             + dspark_bytes + vision_bytes)
-    free_for_cache = available - fixed - headroom
-    cap = None if cap_gib is None else int(cap_gib * GIB)
-    cache = max(0, free_for_cache)
-    if cap is not None:
-        cache = min(cache, cap)
+    headroom = int(max(headroom_gib * GIB,
+                       0.12 * total if args.profile == "safe" else 0))
 
-    # An explicit size ignores the profile cap but must still leave at least
-    # 4 GiB to the host. This is the only place a user number is accepted.
-    max_cache = max(0, available - fixed - 4 * GIB)
+    host_room = available - host_fixed - headroom
+    if gtt_total:
+        gtt_room = gtt_total - gtt_used - device_fixed - int(args.gtt_reserve_gib * GIB)
+    else:
+        gtt_room = host_room
+
+    cache = max(0, min(host_room, gtt_room))
+    limited_by = "host" if host_room <= gtt_room else "gtt"
+    max_cache = cache
+    cap = None if cap_gib is None else int(cap_gib * GIB)
+    if cap is not None and cache > cap:
+        cache = cap
+        limited_by = "profile cap"
+
     explicit = args.expert_cache_bytes
     if explicit is not None:
+        # An explicit size ignores the profile cap but must fit the physical
+        # ceilings that leave 4 GiB to the host.
+        max_cache = max(0, min(host_room, gtt_room))
         cache = explicit
+        limited_by = "explicit"
         if explicit > max_cache:
-            free_for_cache = -1  # forces ok == False below
-    else:
-        max_cache = cap if cap is not None else max_cache
+            host_room = -1
 
     expert_bytes = acct["routed_bytes"]
     per_expert = expert_bytes // (N_LAYER * N_EXPERT)
     cache_pct = 0.0 if expert_bytes == 0 else 100.0 * cache / expert_bytes
 
-    ok = cache >= 4 * GIB and (explicit is None or explicit <= max_cache)
+    ok = cache >= 8 * GIB and (explicit is None or explicit <= max_cache)
+    if 0 < cache < 8 * GIB:
+        ok = False
+
     result = {
         "ok": ok,
         "profile": args.profile,
@@ -214,27 +245,52 @@ def main(argv=None):
             "backbone_gib": acct["backbone_bytes"] / GIB,
             "routed_experts_gib": expert_bytes / GIB,
             "resident_dense_gib": acct["resident_dense_bytes"] / GIB,
+            "token_embd_gib": acct["token_embd_bytes"] / GIB,
             "engram_on_disk_gib": acct["engram_bytes"] / GIB,
             "per_expert_bytes": per_expert,
         },
+        "allocations": [
+            {"label": "dense weights (device)", "gib": acct["resident_dense_bytes"] / GIB,
+             "kind": "device"},
+            {"label": "router BF16 copy", "gib": router_bytes / GIB, "kind": "device"},
+            {"label": f"KV cache ({args.sessions} session x {args.context} tokens)",
+             "gib": kv_bytes / GIB, "kind": "device"},
+            {"label": "prefill + score workspace", "gib": scratch_bytes / GIB,
+             "kind": "device"},
+            {"label": "DSpark drafter + draft head", "gib": dspark_bytes / GIB,
+             "kind": "device"},
+            {"label": "vision projector + scratch", "gib": vision_bytes / GIB,
+             "kind": "device"},
+            {"label": "Engram staging (pinned)", "gib": engram_staging / GIB,
+             "kind": "host"},
+            {"label": "RAM prompt cache", "gib": args.cache_ram_bytes / GIB,
+             "kind": "host"},
+            {"label": "process overhead", "gib": host_overhead / GIB, "kind": "host"},
+            {"label": "host headroom", "gib": headroom / GIB, "kind": "reserve"},
+            {"label": "GTT reserve", "gib": args.gtt_reserve_gib, "kind": "reserve"},
+        ],
         "budget": {
             "mem_total_gib": total / GIB,
             "mem_available_gib": available / GIB,
-            "gtt_used_gib": None if gtt_used() is None else gtt_used() / GIB,
-            "resident_dense_gib": acct["resident_dense_bytes"] / GIB,
-            "router_copy_gib": router_bytes / GIB,
-            "kv_cache_gib": kv_bytes / GIB,
+            "gtt_total_gib": None if gtt_total is None else gtt_total / GIB,
+            "gtt_foreign_gib": None if gtt_used is None else gtt_used / GIB,
+            "device_fixed_gib": device_fixed / GIB,
+            "host_fixed_gib": host_fixed / GIB,
+            "host_room_gib": host_room / GIB,
+            "gtt_room_gib": gtt_room / GIB,
+            "headroom_gib": headroom / GIB,
             "kv_bytes_per_token": kv_bytes_per_token(),
-            "scratch_gib": scratch / GIB,
+            "scratch_gib": scratch_bytes / GIB,
             "dspark_gib": dspark_bytes / GIB,
             "vision_gib": vision_bytes / GIB,
-            "headroom_gib": headroom / GIB,
+            "ram_cache_gib": args.cache_ram_bytes / GIB,
         },
         "expert_cache": {
             "bytes": cache,
             "gib": cache / GIB,
-            "cap_gib": None if cap is None else cap / GIB,
             "max_gib": max_cache / GIB,
+            "cap_gib": None if cap is None else cap / GIB,
+            "limited_by": limited_by,
             "explicit": explicit is not None,
             "share_of_experts_pct": cache_pct,
             "experts_equivalent": cache // per_expert if per_expert else 0,
@@ -244,50 +300,40 @@ def main(argv=None):
     if explicit is not None and explicit > max_cache:
         result["warnings"].append(
             f"requested expert cache {explicit / GIB:.1f} GiB exceeds the "
-            f"{max_cache / GIB:.1f} GiB that leaves 4 GiB to the host")
-    if explicit is None and cache < 4 * GIB:
+            f"{max_cache / GIB:.1f} GiB the host and GTT budgets allow")
+    if cache < 8 * GIB:
         result["warnings"].append(
-            "less than 4 GiB would remain for the expert cache; stop other "
-            "GPU workloads or choose a larger memory profile")
-    gtt = gtt_used()
-    if gtt and gtt > 8 * GIB:
-        result["warnings"].append(
-            f"another GPU workload holds {gtt / GIB:.1f} GiB of GTT; the expert "
-            "cache estimate assumes MemAvailable is accurate")
+            "less than 8 GiB would remain for the expert cache; free other GPU "
+            "memory or lower the context")
     if args.profile == "maximum":
         result["warnings"].append(
-            "maximum profile leaves only 4 GiB to the desktop and other apps")
-    elif args.profile == "performance":
+            "maximum profile leaves 4 GiB of host headroom and 2 GiB of GTT "
+            "reserve; the desktop may become sluggish during long prefills")
+    if gtt_used and gtt_total and gtt_used > 0.05 * gtt_total:
         result["warnings"].append(
-            "performance profile proposes 85 GiB of cache and leaves ~6 GiB "
-            "of headroom; use it when this server owns the machine")
+            f"{gtt_used / GIB:.1f} GiB of GTT is used by other workloads; the "
+            "resolved cache already excludes it")
 
     if args.json:
         print(json.dumps(result, indent=2))
     else:
-        b = result["budget"]
-        m = result["model"]
-        c = result["expert_cache"]
+        b, m, c = result["budget"], result["model"], result["expert_cache"]
         print(f"profile: {args.profile}  context: {args.context}  sessions: {args.sessions}")
-        print(f"  model:      backbone {m['backbone_gib']:.2f} GiB, "
-              f"routed experts {m['routed_experts_gib']:.2f} GiB, "
-              f"resident dense {m['resident_dense_gib']:.2f} GiB")
-        print(f"  on disk:    Engram {m['engram_on_disk_gib']:.2f} GiB (not resident)")
-        print(f"  host:       MemTotal {b['mem_total_gib']:.1f} GiB, "
-              f"MemAvailable {b['mem_available_gib']:.1f} GiB"
-              + (f", GTT used {b['gtt_used_gib']:.1f} GiB" if b["gtt_used_gib"] else ""))
-        print(f"  fixed:      dense {b['resident_dense_gib']:.2f} + routers "
-              f"{b['router_copy_gib']:.2f} + KV {b['kv_cache_gib']:.2f} "
-              f"({b['kv_bytes_per_token']} B/token) + scratch {b['scratch_gib']:.2f}"
-              + (f" + drafter {b['dspark_gib']:.2f}" if b["dspark_gib"] else "")
-              + (f" + vision {b['vision_gib']:.2f}" if b["vision_gib"] else ""))
-        print(f"  headroom:   {b['headroom_gib']:.2f} GiB")
-        print(f"  cache:      {c['gib']:.2f} GiB "
-              f"({c['share_of_experts_pct']:.1f}% of routed experts, "
-              f"~{c['experts_equivalent']:,} expert-layer rows)"
-              + (f", cap {c['cap_gib']:.0f} GiB" if c["cap_gib"] else ""))
+        print(f"  model:    backbone {m['backbone_gib']:.2f} GiB "
+              f"(experts {m['routed_experts_gib']:.2f}, dense {m['resident_dense_gib']:.2f}), "
+              f"Engram {m['engram_on_disk_gib']:.2f} GiB on disk")
+        for a in result["allocations"]:
+            if a["gib"] > 0:
+                print(f"  {a['kind']:7s}  {a['label']:<42s} {a['gib']:7.2f} GiB")
+        print(f"  host:     MemTotal {b['mem_total_gib']:.1f}, "
+              f"MemAvailable {b['mem_available_gib']:.1f} -> room {b['host_room_gib']:.1f} GiB")
+        if b["gtt_total_gib"]:
+            print(f"  gtt:      total {b['gtt_total_gib']:.1f}, foreign "
+                  f"{b['gtt_foreign_gib']:.1f} -> room {b['gtt_room_gib']:.1f} GiB")
+        print(f"  cache:    {c['gib']:.2f} GiB ({c['share_of_experts_pct']:.1f}% of "
+              f"routed experts, ~{c['experts_equivalent']:,} rows), limited by {c['limited_by']}")
         for w in result["warnings"]:
-            print(f"  warning:    {w}")
+            print(f"  warning:  {w}")
         print("  ok" if ok else "  NOT ENOUGH MEMORY")
     return 0 if ok else 1
 

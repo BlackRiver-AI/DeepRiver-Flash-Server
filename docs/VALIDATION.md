@@ -57,7 +57,7 @@ Rules:
 * ComfyUI must be stopped by **you**, or coexistence explicitly authorised.
 * Record the exact command, profile, context, and the `build/BUILD-INFO`.
 * A stage that fails stops the programme; do not skip ahead.
-* Do not report tokens/s before stage 9, and never from a single run.
+* Do not report tokens/s before stage B10, and never from a single run.
 
 ### B0. Loader-only (no GPU)
 
@@ -74,18 +74,25 @@ Pass: prints the shard layout, backbone size and Engram size; exits 0; no GPU
 memory allocated. This is the first proof that the patched engine accepts the
 real files.
 
-### B1. Text-only model load
+### B1. Full-stack model load
+
+The default configuration is the complete stack: native 1M context, DSpark,
+BF16 vision, expert streaming and the dynamically calculated maximum cache.
 
 ```sh
-# DSPARK_ENABLED=0 VISION_ENABLED=0 CONTEXT=8192 MEMORY_PROFILE=safe
 ./start.sh --wait
 ```
 
-Pass: the log reports `Engram table in shard 3 of 7`, 6 backbone shards, a
-32 GiB (or planned) cache; `/ready` answers; `GET /v1/models` returns
+Pass: the log reports `Engram table in shard 3 of 7`, six backbone shards, the
+resolved cache (≈85 GiB when the machine is otherwise idle), DSpark and vision
+loads; `/ready` answers; `GET /v1/models` returns
 `blackriver-deepriver-flash-1214`.
 
-### B2. Ordinary autoregressive generation
+If this fails, do not lower quality: rerun with
+`--config config/deepriver.validation.env` (32K, safe 32 GiB, DSpark/vision
+off) to locate the failing component, then re-enable one axis at a time.
+
+### B2. Ordinary autoregressive generation (DSpark on)
 
 ```sh
 curl -sS http://127.0.0.1:8091/v1/chat/completions -H 'Content-Type: application/json' \
@@ -162,15 +169,17 @@ bench/bench.sh vision --image /path/to.png
 Pass: a correct, specific description; text-only requests unaffected with
 vision disabled; no image bias allocated when disabled.
 
-### B9. Long context
+### B9. Long context at the native maximum
 
-32K → 128K → 256K → 512K → 1,048,576, one step at a time:
+The default is `CONTEXT=1048576`; validate it directly rather than by changing
+the parameter:
 
+* prompts of 32K, 128K, 256K, 512K and ~1M tokens in the same server;
 * memory before/after, KV growth close to 1.14 GiB at 1M;
-* a needle-in-a-haystack style prompt at each step;
-* prefill time and TTFT recorded.
+* a needle-in-a-haystack prompt at each depth;
+* prefill time and TTFT recorded at each depth.
 
-Pass: no OOM, coherent recall at each step. Accepting a `--context` value is
+Pass: no OOM, coherent recall at each depth. Accepting a `--context` value is
 not proof of functional long context.
 
 ### B10. Performance

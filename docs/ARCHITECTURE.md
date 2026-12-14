@@ -77,7 +77,10 @@ No silent CPU fallback exists for GPU math: if a kernel or allocation fails, the
 engine reports it. Host work is limited to tokenizer, orchestration,
 dequantizing embedding rows, Engram row decode and I/O staging.
 
-Exact numbers: [MEMORY-BUDGET.md](MEMORY-BUDGET.md).
+The streamed expert cache is sized at startup as
+`min(MemAvailable − our fixed allocations − headroom, GTT_total − foreign GTT −
+device allocations − reserve)`, so both the host and the GPU-mapping ceiling
+are respected; exact numbers are in [MEMORY-BUDGET.md](MEMORY-BUDGET.md).
 
 ---
 

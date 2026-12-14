@@ -199,7 +199,7 @@ def main(argv=None):
         setting("MMPROJ_MODEL", "") if vision_enabled else "")
     host = args.host or setting("HOST", "127.0.0.1")
     port = args.port or int(setting("PORT", "8091"))
-    context = args.context or int(setting("CONTEXT", "32768"))
+    context = args.context or int(setting("CONTEXT", "1048576"))
     sessions = args.sessions or int(setting("SESSIONS", "1"))
     profile = args.profile or setting("MEMORY_PROFILE", "safe")
     prefill_batch = args.prefill_batch or int(setting("PREFILL_BATCH", "2048"))
@@ -207,6 +207,8 @@ def main(argv=None):
     if explicit_cache is None:
         raw = setting("EXPERT_CACHE_BYTES", "")
         explicit_cache = int(raw) if raw and raw.isdigit() else None
+    raw_ram = setting("CACHE_RAM_BYTES", "")
+    cache_ram_bytes = int(raw_ram) if raw_ram.isdigit() else 0
     dspark = dspark if dspark and dspark.lower() not in ("off", "none", "0") else ""
     mmproj = mmproj if mmproj and mmproj.lower() not in ("off", "none", "0") else ""
     binary = setting("SERVER_BINARY", os.path.join(PROJECT, "bin", "gufo"))
@@ -215,6 +217,8 @@ def main(argv=None):
         "model_root": model_root, "host": host, "port": port,
         "context": context, "sessions": sessions, "profile": profile,
         "dspark": dspark, "mmproj": mmproj, "binary": binary,
+        "cache_ram_bytes": cache_ram_bytes,
+        "cache_disk": setting("CACHE_DISK", ""),
     }, "problems": [], "warnings": [], "notes": []}
 
     if not model_root or not os.path.isdir(model_root):
@@ -258,6 +262,12 @@ def main(argv=None):
         budget_args += ["--mmproj", mmproj]
     if explicit_cache:
         budget_args += ["--expert-cache-bytes", str(explicit_cache)]
+    budget_args += ["--cache-ram-bytes", str(cache_ram_bytes)]
+    if not cache_ram_bytes:
+        report["warnings"].append(
+            "CACHE_RAM_BYTES is empty or not a byte count: the engine will "
+            "auto-size the RAM prompt cache (up to half of free RAM) and the "
+            "expert-cache estimate assumes none")
     code, budget, err = run_json("memory_budget.py", budget_args)
     report["budget"] = budget
     if budget is None:

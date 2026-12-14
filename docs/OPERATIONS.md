@@ -16,21 +16,22 @@ modified, tuned or killed.
 | `MODEL_HOME` | model root | documents/other files |
 | `FIRST_SHARD` | auto | first shard; empty finds `*-00001-of-*.gguf` |
 | `DSPARK_MODEL` | 1214 DSpark | drafter path |
-| `DSPARK_ENABLED` | `0` | enable `--speculative dspark` |
+| `DSPARK_ENABLED` | `1` | enable `--speculative dspark` |
 | `MMPROJ_MODEL` | 1214 BF16 mmproj | vision projector |
-| `VISION_ENABLED` | `0` | enable `--mmproj` |
+| `VISION_ENABLED` | `1` | enable `--mmproj` |
 | `HOST` / `PORT` | `127.0.0.1` / `8091` | bind address |
 | `SERVED_MODEL_NAME` | `blackriver-deepriver-flash-1214` | API model id |
-| `CONTEXT` | `32768` | tokens per request (native max 1048576) |
+| `CONTEXT` | `1048576` | tokens per request (native maximum) |
 | `SESSIONS` | `1` | concurrent requests |
 | `PREFILL_BATCH` | `2048` | memory planning only (engine default) |
-| `MEMORY_PROFILE` | `safe` | `safe`/`balanced`/`performance`/`maximum` (proposed ceilings, resolved against live memory) |
+| `MEMORY_PROFILE` | `maximum` | `safe`/`balanced`/`performance`/`maximum`; caps are ceilings resolved against live memory |
 | `EXPERT_CACHE_BYTES` | empty | explicit cache size (checked) |
 | `STREAM_EXPERTS` | `1` | stream routed experts |
 | `ALLOW_COEXIST` | `0` | allow starting beside other GPU work |
 | `COEXIST_GTT_LIMIT_GIB` | `4` | foreign GTT that triggers the gate |
 | `CACHE_DISK` | `cache/` | persistent prompt cache; empty disables |
-| `CACHE_RAM_BYTES` | empty | RAM prompt-cache cap |
+| `CACHE_DISK_BYTES` | `34359738368` | retained disk-cache budget |
+| `CACHE_RAM_BYTES` | `4294967296` | RAM prompt-cache cap (explicit, so it cannot steal the expert cache) |
 | `THINK` | `auto` | `on`/`off`/`auto` |
 | `REASONING_EFFORT` | `auto` | `minimal`…`max` |
 | `SERVER_BINARY` | `bin/gufo` | engine binary |
@@ -44,18 +45,24 @@ Overrides can also come from the environment (it wins over the file).
 
 ---
 
-## 2. Initial validation configuration
+## 2. Default and fallback configurations
 
-`config/deepriver.validation.env` layers over `config/deepriver.env` and pins
-the first-run shape: 32K context, one session, streamed experts, `safe` profile,
-DSpark off, vision off, disk prompt cache, loopback only.
+`config/deepriver.env` is the default and the full stack: 1,048,576-token
+context, one session, DSpark, BF16 vision, streamed experts, `maximum` cache,
+disk + RAM prompt caching, loopback only. `start.sh` prints the resolved
+allocations and the actual cache size before asking for confirmation.
 
 ```sh
-./start.sh --dry-run --config config/deepriver.validation.env
-./start.sh --config config/deepriver.validation.env --wait
+./start.sh --dry-run          # full report, nothing loaded
+./start.sh --wait             # launch (asks you to type "start")
 ```
 
-Change one axis per validation stage (see `docs/VALIDATION.md`).
+If the full run shows pressure, isolate the cause without touching the model:
+`config/deepriver.validation.env` (32K, safe 32 GiB, DSpark/vision off) is the
+conservative fallback, and `MEMORY_PROFILE=safe|balanced|performance` keeps the
+full stack with a smaller cache.
+
+Change one axis per diagnosis (see `docs/VALIDATION.md`).
 
 ## 3. start.sh
 
@@ -141,8 +148,11 @@ when the server is validated. It uses an OpenAI-compatible provider pointing at
 * Server log: `logs/deepriver.log`. Startup prints the discovered shard layout
   (`GGUF layout: 7 shards, Engram table in shard 3 of 7`), backbone size, Engram
   size, expert-cache capacity and hit/miss counters during use.
-* `/metrics` exposes token counts, expert cache statistics and speculative
-  acceptance counters.
+* `/metrics` exposes token/time counters, prompt-cache and lookup statistics;
+  `tools/stats.py` turns them into prefill/decode tok/s, TTFT, ITL, lookup
+  acceptance and prefix-cache hit rate, and adds GTT/host memory. DSpark
+  acceptance is per response (`usage.draft_tokens*`); expert-cache and SSD
+  summaries are written at shutdown. See `docs/METRICS.md`.
 * `run/preflight.json` keeps the last preflight report (files, layout,
   compatibility, memory plan, workloads).
 

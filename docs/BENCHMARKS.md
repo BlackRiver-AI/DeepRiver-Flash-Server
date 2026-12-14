@@ -15,7 +15,7 @@ counters and refuses to run against a server that is not up.
 | --- | --- | --- | --- |
 | Prefill | `bench/bench.sh prefill` | 2K/8K/32K prompt, 1 output token | prompt tokens/s from `usage.prompt_tokens` |
 | Decode (AR) | `decode` | short prompt, 128–512 output | TTFT + decode tokens/s |
-| Decode (DSpark) | `decode` with `DSPARK_ENABLED=1` | same | compare same prompts, record acceptance |
+| Decode (DSpark) | `decode` (default now has DSpark on) | same | compare same prompts; `bench.py` records `draft_acceptance_pct` from `usage.draft_tokens_accepted` |
 | Expert cache cold | first request after restart | 2K prompt | hit/miss counters from `/metrics` |
 | Expert cache warm | repeat after 10 requests | 2K | same request, compare |
 | Prompt-cache hit | `cache` | identical prompt twice | `cached_tokens` in usage |
@@ -53,6 +53,9 @@ curl -sS http://127.0.0.1:8091/metrics | head -40
 ```
 
 Results land in `bench/results/*.json` with the full request configuration.
+`tools/stats.py --watch 10` adds live prefill/decode rates, TTFT, ITL, lookup
+acceptance, prefix-cache hit rate and GTT/host memory; `docs/METRICS.md` lists
+which counters exist and which are shutdown-only.
 
 ## 4. Reporting template
 

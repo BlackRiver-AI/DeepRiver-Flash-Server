@@ -21,8 +21,12 @@ ARGS=(--model-root "$MODEL_ROOT")
 python3 tools/model_compat_check.py "${ARGS[@]}"
 
 echo
-echo "== memory budget (safe, 32K, text-only)"
-python3 tools/memory_budget.py --model-root "$MODEL_ROOT" --context 32768 --profile safe
+echo "== memory budget (default profile and context from config)"
+CTX="$(sed -n 's/^CONTEXT=\([0-9]*\)$/\1/p' config/deepriver.env | head -n1)"
+PROFILE="$(sed -n 's/^MEMORY_PROFILE=\(.*\)$/\1/p' config/deepriver.env | head -n1)"
+python3 tools/memory_budget.py --model-root "$MODEL_ROOT" --context "${CTX:-1048576}" \
+  --profile "${PROFILE:-maximum}" --dspark "$MODEL_HOME/DeepSeek-V4.1-Flash-1214-DSpark.gguf" \
+  --mmproj "$MODEL_HOME/mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf"
 
 echo
 echo "static checks: OK"
