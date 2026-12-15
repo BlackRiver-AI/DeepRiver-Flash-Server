@@ -164,12 +164,61 @@ changing the budget would take that memory from the expert cache. Accounting
 for it in `tools/preflight.py` and the resolved cache size is required before
 the adapter is enabled in production, and is not done.
 
+## 2g. Integrated inference (patch 0011)
+
+The four projection classes are wired into the decoder through two helpers,
+`lora_dense()` and `lora_experts()`, which every path funnels through:
+
+| site | call site | input | output |
+| --- | --- | --- | --- |
+| `attn_output_b` | the three attention-output variants (wide, narrow, tail) | `oa` | `attn_out` |
+| `ffn_down_shexp` | shared expert | `sm` | `sd` |
+| `engram_kv` | Engram term (layers 1, 14) | `engram_in` | `engram_kv` |
+| `ffn_down_exps` | after the routed down GEMM, before the hc expand | `mid6[slot]` | `down6[slot]` |
+
+A path that cannot apply an active adapter's contribution returns false and
+fails the evaluation rather than producing different output silently. Calls are
+chunked to the kernel's 128-slot batch width, so prefill sizes need no larger
+scratch. At strength 0 the helpers return before any arithmetic.
+
+Configuration is startup-time: `DS41_LORA=<path>` and `DS41_LORA_SCALE=<n>`
+(default 1). Validation happens during load, so an incompatible adapter stops
+the load with the probe's message instead of serving different output.
+`DS41_LORA_TRACE=1` logs the first application of each site class.
+
+### Acceptance evidence
+
+| case | setup | result |
+| --- | --- | --- |
+| A | no adapter | baseline greedy output |
+| C | adapter loaded, strength 0 | **byte-identical to A** on both prompts |
+| D | adapter loaded, strength 1 | reasoning output differs; code prompt unchanged |
+
+Strength 0 being byte-identical is the contract that matters: the adapter is
+resident but the original arithmetic runs.
+
+That the contribution *executes* is shown by instrumentation rather than by
+changed text:
+
+```
+ds41: lora first attn_output_b  layer=0 rows=3  scale=1.00000
+ds41: lora first ffn_down_shexp layer=0 rows=3  scale=1.00000
+ds41: lora first ffn_down_exps  layer=0 rows=18 scale=1.00000
+ds41: lora first engram_kv      layer=1 rows=3  scale=1.00000
+```
+
+All four classes ran, and the routed path shows 18 slots for a 3-token prompt
+(3 tokens x 6 experts), which is the routing-aware geometry the design expects.
+
+The synthetic adapter is produced by `tools/lora/make_synthetic_adapter.py`
+(layers 0, 1, 14; rank 1; 34.7 MB), so the test is reproducible without any
+third-party file.
+
 ## 3. What remains before execution
 
 1. ~~Rank-1 delta execution~~ — **done** for dense shapes (patch 0009) and for
    routed experts (patch 0010), general rank, both bit-exact against the
-   reference. **Still missing: wiring either into the decoder.** No adapter
-   arithmetic runs during inference yet.
+   reference. Both are wired (patch 0011).
 2. **Expert streaming.** `ffn_down_exps` weights are streamed, never resident,
    so the delta must be applied in the expert kernel (before the output is
    written) or folded into the staged row on admission. Folding into the row
