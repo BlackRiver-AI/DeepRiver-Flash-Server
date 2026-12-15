@@ -16,3 +16,7 @@ __pycache__/
 
 # Editor/OS noise
 .DS_Store
+
+# Per-machine overrides (untracked)
+/config/deepriver.local.env
+/benchmarks/data/index.csv.tmp

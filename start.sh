@@ -83,6 +83,16 @@ set -a
 source "$CONFIG_FILE"
 set +a
 
+# Optional untracked overlay, sourced last: keep this machine's model paths,
+# binary location and cache directories out of the published configuration.
+local_config="$PROJECT_DIR/config/deepriver.local.env"
+if [[ -r "$local_config" ]]; then
+  set -a
+  # shellcheck source=/dev/null
+  source "$local_config"
+  set +a
+fi
+
 : "${HOST:=127.0.0.1}"
 : "${PORT:=8091}"
 : "${SERVED_MODEL_NAME:=blackriver-deepriver-flash-1214}"

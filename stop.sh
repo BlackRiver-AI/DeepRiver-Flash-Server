@@ -41,6 +41,13 @@ if [[ -r "$CONFIG_FILE" ]]; then
   source "$CONFIG_FILE"
   set +a
 fi
+local_config="$PROJECT_DIR/config/deepriver.local.env"
+if [[ -r "$local_config" ]]; then
+  set -a
+  # shellcheck source=/dev/null
+  source "$local_config"
+  set +a
+fi
 : "${SERVER_BINARY:=$PROJECT_DIR/bin/gufo}"
 : "${RUN_DIR:=$PROJECT_DIR/run}"
 : "${PORT:=8091}"
