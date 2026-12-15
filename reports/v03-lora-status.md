@@ -214,6 +214,50 @@ The synthetic adapter is produced by `tools/lora/make_synthetic_adapter.py`
 (layers 0, 1, 14; rank 1; 34.7 MB), so the test is reproducible without any
 third-party file.
 
+## 2h. Real adapter: memory, identity, validation (patches 0012)
+
+**Memory accounting.** `start.sh` now reserves the adapter's file size plus
+8 MiB of scratch from the expert cache when `DS41_LORA` is set, and refuses to
+start if the adapter does not fit. Measured: 446 MiB reserved, cache printed as
+97.31 GiB for the run below. The adapter itself reports 459,703,296 B resident.
+
+**Cache identity.** The identity string already carried `adapters=none`; it now
+carries a content-derived key: FNV-1a over the adapter file, its byte count and
+the exact strength. Two copies of one file share a cache, two strengths never
+do, and a base-model checkpoint can never be restored into an adapter session.
+
+**Real adapter, non-speculative.** Loaded 244 tensors into 122 sites,
+459,703,296 B, identity `69a54ef2780b8b5c`. All four projection classes fired
+during ordinary inference:
+
+```
+lora first attn_output_b  layer=0 rows=3
+lora first ffn_down_shexp layer=0 rows=3
+lora first ffn_down_exps  layer=0 rows=18
+lora first engram_kv      layer=1 rows=3
+```
+
+Coding, arithmetic and instruction-following prompts produced coherent output
+with no NaN, Inf or unknown tokens; a tool call returned one call with valid
+JSON arguments.
+
+**DSpark under the adapter: greedy equivalence fails.** Same adapter, same
+prompts, greedy, 128 tokens: code identical, but reasoning and prose differ
+(327 vs 325 and 586 vs 580 characters). Without an adapter the same three
+prompts were byte-identical in earlier sessions, so this is introduced by the
+adapter path, not pre-existing.
+
+Draft acceptance under the adapter measured 85/89, 87/111 and 46/70 — plausible
+values, so the drafter itself runs; the divergence is in the target's
+verification path. That is where the investigation belongs: the verification
+pass evaluates several rows per forward, and one of the four sites must receive
+a different contribution per row than the same token does in a one-row step.
+The Engram site (computed once outside the per-row expert loop) and the routed
+delta (applied over `n * 6` slots before the hc expand) are the two candidates.
+
+Until that is found, **speculative execution with an adapter is not supported**;
+the non-speculative path is validated. Do not enable both together.
+
 ## 3. What remains before execution
 
 1. ~~Rank-1 delta execution~~ — **done** for dense shapes (patch 0009) and for

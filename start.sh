@@ -224,9 +224,30 @@ fi
 read -r CACHE_BYTES CACHE_GIB < <("$PYTHON3" - "$PRE_JSON" <<'PYEOF'
 import json, sys
 c = json.load(open(sys.argv[1]))["budget"]["expert_cache"]
-print(c["bytes"], f'{c["gib"]:.2f}')
+print(int(c["bytes"]), f'{c["gib"]:.2f}')
 PYEOF
 )
+
+# The adapter is allocated after the expert cache exists, so its bytes come out
+# of the cache rather than out of the system headroom. Scratch and the batch
+# index are a few hundred kilobytes; 8 MiB covers them with margin.
+if [[ -n "${DS41_LORA:-}" ]]; then
+  if [[ ! -r "$DS41_LORA" ]]; then
+    echo "start.sh: DS41_LORA is set but not readable: $DS41_LORA" >&2
+    exit 2
+  fi
+  ADAPTER_BYTES=$(stat -c %s "$DS41_LORA")
+  ADAPTER_RESERVE=$((ADAPTER_BYTES + 8 * 1024 * 1024))
+  if (( ADAPTER_RESERVE >= CACHE_BYTES )); then
+    echo "start.sh: adapter ($ADAPTER_RESERVE B) does not fit beside the cache ($CACHE_BYTES B)" >&2
+    exit 2
+  fi
+  CACHE_BYTES=$((CACHE_BYTES - ADAPTER_RESERVE))
+  CACHE_GIB=$(python3 -c "print(f'{$CACHE_BYTES / 1073741824:.2f}')")
+  say "  adapter           $DS41_LORA"
+  say "  adapter reserve   $((ADAPTER_RESERVE / 1048576)) MiB taken from the expert cache"
+  say "  cache after       $(python3 -c "print(f'{$CACHE_BYTES / 1073741824:.2f}')") GiB"
+fi
 
 print_config() {
   "$PYTHON3" - "$PRE_JSON" "$SERVED_MODEL_NAME" "${CACHE_DISK:-off}" "$THINK" "$REASONING_EFFORT" <<'PYEOF'
