@@ -1,0 +1,75 @@
+diff -ruN a/src/models/deepseek41flash/runner.cpp b/src/models/deepseek41flash/runner.cpp
+--- a/src/models/deepseek41flash/runner.cpp	2026-12-15 02:54:05.857690504 +0000
++++ b/src/models/deepseek41flash/runner.cpp	2026-12-15 02:54:06.137665105 +0000
+@@ -1136,8 +1136,17 @@
+     return vision::Expand(rendered, images, vision_->identity(), max_context);
+   }
+ 
++  // Vision is opt-in and paid for only by an image request. Keeping the
++  // 0.93 GiB tower out of the load (and out of the expert-cache budget) is
++  // worth one upload the first time a picture arrives.
++  void EnsureVisionUploaded() const {
++    if (vision_)
++      std::call_once(vision_upload_, [this] { vision_->Upload(); });
++  }
++
+   [[nodiscard]] std::optional<TextPreparedPrompt> PrepareImagePrompt(
+       const ChatRequest& request) const {
++    EnsureVisionUploaded();
+     std::size_t stable = 0;
+     auto expanded = ExpandImages(request, max_context_, &stable);
+     if (!expanded) {
+@@ -1163,6 +1172,7 @@
+   std::shared_ptr<Model> model_;
+   std::shared_ptr<WidePrefill> wide_;
+   std::shared_ptr<vision::Encoder> vision_;
++  mutable std::once_flag vision_upload_;
+   std::uint32_t max_context_;
+   bool use_dspark_;
+   std::uint32_t max_draft_tokens_;
+@@ -1171,35 +1181,6 @@
+   cache::Identity component_identity_;
+ };
+ 
+-// Hashes and uploads the sidecar at load, so the first image request pays
+-// neither.
+-void PrepareVision(vision::Encoder& encoder) {
+-  using Clock = std::chrono::steady_clock;
+-  using Milliseconds = std::chrono::duration<double, std::milli>;
+-  const auto started = Clock::now();
+-  (void)encoder.identity();
+-  const auto hashed = Clock::now();
+-  try {
+-    encoder.Upload();
+-  } catch (const std::exception& e) {
+-    throw std::runtime_error(
+-        std::string("could not upload the DeepSeek V4.1 vision sidecar: ") +
+-        e.what());
+-  }
+-  const auto uploaded = Clock::now();
+-  std::size_t heap_free = 0;
+-  std::size_t heap_total = 0;
+-  (void)hipMemGetInfo(&heap_free, &heap_total);
+-  server::Logger::Info(
+-      "loader", "event=vision_prepared resident_bytes=" +
+-                    std::to_string(encoder.ResidentBytes()) + " identity_ms=" +
+-                    std::to_string(Milliseconds(hashed - started).count()) +
+-                    " upload_ms=" +
+-                    std::to_string(Milliseconds(uploaded - hashed).count()) +
+-                    " device_heap_free_bytes=" + std::to_string(heap_free) +
+-                    " " + server::Logger::MemoryStatus());
+-}
+-
+ }  // namespace
+ 
+ std::shared_ptr<ext::TextModelRunner> CreateDeepSeekTextRunner(
+@@ -1315,7 +1296,8 @@
+         set_error(routing_error);
+         return nullptr;
+       }
+-      PrepareVision(*vision);
++      // The BF16 tower is uploaded on the first image prompt, not here:
++      // text-only sessions keep its 0.93 GiB available to the expert cache.
+     }
+     std::size_t ram_share = 0;
+     if (model->StreamsExperts()) {
