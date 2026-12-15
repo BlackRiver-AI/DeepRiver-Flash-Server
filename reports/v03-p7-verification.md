@@ -303,3 +303,85 @@ in this section are single-process, both types in one run.
 
 Evidence: `benchmarks/data/p7-expert-verify-minbatch.jsonl` (84 cases, 0
 mismatches).
+
+---
+
+# Phase III — codebook variant, occupancy, and the full cycle profile
+
+## 15. The codebook experiment, completed: LDS staging wins
+
+Phase II left this unfinished. It is now implemented correctly: a
+`kCodebookGlobal` template parameter on the task kernel skips the 8 KiB copy
+and the inner loop reads `iq1s_grid_gpu` through the selected pointer. Both
+paths are bit-exact over all 84 cases.
+
+| shape | distinct | LDS staging | global codebook | ratio |
+| --- | ---: | ---: | ---: | ---: |
+| gate/up | 30 | **0.972 ms** | 1.197 ms | 0.81× |
+| gate/up | 12 | **0.444 ms** | 0.506 ms | 0.88× |
+| down | 30 | **0.682 ms** | 0.762 ms | 0.89× |
+| down | 12 | **0.254 ms** | 0.330 ms | 0.77× |
+
+Rejected. The copy costs less than the per-lookup global latency it saves,
+even for the nine-block down reduction. **Result: the staging design is
+correct and is not the reason the down projection is behind.**
+
+## 16. Occupancy: zero spills is not the whole story
+
+From `rocprofv3` kernel records during decode (VGPR and LDS are per wave; a
+SIMD's register file holds 512 VGPRs, so waves/SIMD ≈ 512 / VGPRs):
+
+| kernel | VGPRs | LDS | waves/SIMD |
+| --- | ---: | ---: | ---: |
+| `expert_group_task_kernel` | 72 | 8.7 KiB | 7 |
+| `expert_group_lane_kernel` | **192** | 4.6 KiB | **2** |
+| `split_gemv_kernel` | 96 | 6.1 KiB | 5 |
+| `router_bf16_route_kernel` | 88 | 3.5 KiB | 5 |
+| `indexer_score_small_kernel` | 248 | 50.5 KiB | 2 |
+| `gemv_kernel` | 136 | 8 KiB | 3 |
+
+The task kernel is healthy at 7 waves/SIMD. The **lane kernel is not: 192
+VGPRs caps it at two waves per SIMD**, and it accounts for 16.5% of decode
+kernel time because the DSpark policy picks widths 1-2 often, which routes
+through the lane schedule. That is now the highest-value occupancy target,
+independent of the down projection.
+
+## 17. Where the cycle actually goes
+
+`rocprofv3 --kernel-trace` over the last 20 s of three decode requests
+(71,235 dispatches, 7,570 ms of kernel time):
+
+| kernel | time | share | dispatches |
+| --- | ---: | ---: | ---: |
+| `expert_group_task_kernel` | 1,822.6 ms | 24.1% | 3,552 |
+| `split_gemv_kernel` (dense) | 1,754.0 ms | 23.2% | 13,919 |
+| `expert_group_lane_kernel` | 1,245.8 ms | 16.5% | 2,424 |
+| dense BF16 matmul | 1,071.4 ms | 14.2% | 3,136 |
+| `hc_mix_small_kernel` | 338.0 ms | 4.5% | 5,206 |
+| `router_bf16_route_kernel` | 294.9 ms | 3.9% | 2,964 |
+| `matmul_bf16_vec8_batch_kernel` (DSpark) | 214.1 ms | 2.8% | 180 |
+| `mul_mat_vec_q_moe` | 148.4 ms | 2.0% | 720 |
+| `__amd_rocclr_copyBuffer` | 144.2 ms | 1.9% | 7,667 |
+| `hc_expand_collapse_norm_kernel` | 84.8 ms | 1.1% | 5,026 |
+| `expert_plan_kernel` | 12.4 ms | 0.2% | 2,988 |
+
+Expert GEMMs together are 40.6%; dense and BF16 dense are 37.4%; the
+hyper-connection kernels 5.6%; routing 3.9%; copies 1.9%. Planning, which the
+Phase I report suspected, is 0.2% and can be ignored.
+
+This is the whole cycle (draft plus verify), not a phase split: attributing
+kernels to drafting versus verification needs a matched `--speculative off`
+profile, which is the next measurement.
+
+Raw trace: `benchmarks/data/dspark_kernel_trace.csv.gz` (31 MB CSV, 103,147
+kernel dispatches, filtered to dspark/markov kernels).
+
+## 18. What this changes
+
+1. **Lane-kernel occupancy** (192 VGPR → 2 waves/SIMD): the clearest remaining
+   kernel win, and it affects the widths DSpark chooses most.
+2. **Down projection**: staging is not the cause (§15); the 15% deficit needs
+   a different explanation, and 136-VGPR `gemv_kernel`-style occupancy
+   pressure in the dense path suggests looking at wave-level scheduling.
+3. **Drafter attribution**: one `--speculative off` profile, same window,
+   subtract.

@@ -117,8 +117,14 @@ The first V0.3 measurement campaign re-scoped the roadmap; the evidence is in
   units artifact. Only the down projection is behind (526.6 vs 622.7, 15%).
 - The IQ1_M task kernel uses 70 VGPRs with **zero spills**, so register
   pressure is not the problem.
-- Next experiment: read the IQ1 codebook from global memory for the short-K
-  down launch instead of staging 8 KiB per block. Written but unmeasured.
+- Codebook staging confirmed: reading the 8 KiB table from global memory is
+  11-23% slower at both shapes and widths, so the LDS copy is not the down
+  projection's problem (Phase III §15).
+- Occupancy: the task kernel is healthy at 7 waves/SIMD (72 VGPRs), but the
+  **lane kernel uses 192 VGPRs and runs at 2 waves/SIMD** while accounting for
+  16.5% of decode kernel time. That is the next kernel target (§16).
+- Full-cycle kernel profile (§17): expert GEMMs 40.6%, dense 23.2%, BF16 dense
+  14.2%, hyper-connections 5.6%, routing 3.9%, planning 0.2%.
 - Report: `reports/v03-p7-verification.md`.
 
 ## Confirmed working
