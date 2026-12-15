@@ -1,0 +1,37 @@
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository and the pinned engine
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify the upstream pin
+        run: |
+          set -euo pipefail
+          pinned="$(sed -n 's/^commit=//p' vendor/UPSTREAM)"
+          actual="$(git -C vendor/gufo rev-parse HEAD)"
+          printf 'pinned: %s\nactual: %s\n' "$pinned" "$actual"
+          test -n "$pinned"
+          test "$pinned" = "$actual"
+
+      - name: Run the publication gate
+        run: ./scripts/check-publication.sh --history
