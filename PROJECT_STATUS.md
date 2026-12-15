@@ -1,5 +1,9 @@
 # Project status
 
+- **Repository:** <https://github.com/BlackRiver-AI/DeepRiver-Flash-Server>
+- **Release:** <https://github.com/BlackRiver-AI/DeepRiver-Flash-Server/releases/tag/v0.2.0>
+- **Issues:** <https://github.com/BlackRiver-AI/DeepRiver-Flash-Server/issues>
+
 Always-current summary. Measurements are from the reference machine; unmeasured
 items say so. Nothing here is a promise.
 
