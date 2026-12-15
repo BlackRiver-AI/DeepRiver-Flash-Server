@@ -9,16 +9,16 @@ items say so. Nothing here is a promise.
 
 ## Versions and commits
 
-- **Current stable:** v0.2.0 (`v0.2.0`, branch `main`), 2026-12-15.
-- **Previous release:** v0.1.0 (`v0.1.0` / `v0.1-baseline`), 2026-12-14.
+- **Current stable:** v0.3.0 (`v0.3.0`, branch `main`), 2026-12-15.
+- **Previous releases:** v0.2.0 (`v0.2.0`) and v0.1.0 (`v0.1.0`), both rollback targets.
 - **Development branch:** `v0.2-optimization` (equal to `main` at release).
-- **Latest development commit:** `Upload the vision tower on first image
-  request` (branch tip; run `git log -1` for the current hash).
+- **Latest development commit:** run `git log -1`; v0.3.0 is `0985f20`.
 - **Engine:** upstream Gufo 0.42.0, commit
-  `adb90a3618869d27ec94d10908324d899527f7b2`, plus patches 0001-0006.
+  `adb90a3618869d27ec94d10908324d899527f7b2`, plus patches 0001-0016.
   `bin/gufo --version` reports `gufo version 0.42.0-deepriver
   (adb90a3618869d27ec94d10908324d899527f7b2)`.
-- **Served model name:** `blackriver-deepriver-flash-1214`.
+- **Served model names:** the selected profile plus
+  `blackriver-deepriver-flash-1214` as an alias.
 
 ## Reference machine
 

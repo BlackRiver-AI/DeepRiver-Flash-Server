@@ -9,7 +9,7 @@ A local, OpenAI-compatible inference server that runs the complete DeepSeek V4.1
 [![ROCm 7.15](https://img.shields.io/badge/ROCm-7.15-ED1C24)](https://rocm.docs.amd.com/)
 [![gfx1151](https://img.shields.io/badge/GPU-gfx1151-1F6FEB)](#hardware-measured)
 [![Model](https://img.shields.io/badge/model-DeepSeek%20V4.1%20Flash%201214-4B32C3)](#model-configuration)
-[![Version](https://img.shields.io/badge/version-v0.2.0-success)](#status)
+[![Version](https://img.shields.io/badge/version-v0.3.0-success)](#status)
 
 DeepRiver is not a new inference engine. It is the upstream Gufo engine at a pinned commit, a six-patch series that makes that engine load and serve this exact checkpoint correctly, and the operational tooling needed to run it reproducibly on one machine. The HIP kernels, the model architecture, the DSpark drafter algorithm, the vision tower and the model weights are upstream and third-party work; the patch series, the launcher, the preflight/budget/bench tooling and the validation and benchmark campaigns are BlackRiver's.
 
@@ -1082,7 +1082,7 @@ If you reference this work, cite the repository (replace `<owner>/<repo>` with t
                   on a single 128 GB gfx1151 machine},
   author       = {{BlackRiver}},
   year         = {2026},
-  version      = {v0.2.0},
+  version      = {v0.3.0},
   note         = {Expert streaming, SSD-backed Engram, DSpark speculative
                   decoding and persistent prompt caching for the full
                   232 GiB checkpoint. MIT licence; model weights not included.},

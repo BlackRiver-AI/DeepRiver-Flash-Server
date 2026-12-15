@@ -13,6 +13,55 @@ contributes the patch series in `patches/` and the launcher, preflight,
 benchmark and validation tooling. The checkpoint is AtomicChat's quantization
 of DeepSeek's model.
 
+## [0.3.0] - 2026-12-15
+
+Three capabilities on the unchanged backbone, one adapter defect fixed, and two
+earlier measurements withdrawn. Tag `v0.3.0`.
+
+### Added
+
+- **Four model profiles**, selected at startup from
+  `config/model-profiles.json`: `flash`, `flash-uncensored`, `high`,
+  `high-uncensored`. One backbone, no weight duplication. The profile name is
+  the primary served identifier and `blackriver-deepriver-flash-1214` remains an
+  alias. `./start.sh --list-profiles` prints availability.
+- **Native GGUF adapters**: validation against the bound backbone, dense and
+  per-expert HIP low-rank kernels (bit-exact against a scalar reference),
+  runtime ownership, four integrated call sites, memory reserved from the expert
+  cache, SHA-256 and exact strength in the cache identity.
+- **External MXFP8 Engram** via `DS41_ENGRAM_PATH`, byte-verified against the
+  publisher's LFS SHA-256. Measured to carry information the embedded IQ4_NL
+  table lost: 14.6% of its values fall in the IQ4_NL codebook gap.
+- Full-content SHA-256 Engram identity, cached in a sidecar record keyed on the
+  file's size and modification time (426 s first start, 106 s cached).
+
+### Fixed
+
+- The routed adapter contribution read `mid6`, which the FP16 routed path never
+  writes: every prefill wider than 16 tokens used uninitialised device memory.
+  Speculative and serial output are now byte-identical on the validation suite.
+- The FP16 attention-output shortcut can no longer skip the attention delta.
+- `CACHE_DISK=off` created and used a cache named `off`; it now disables the
+  disk tier.
+
+### Changed
+
+- Adapter strength in the cache identity is keyed on its IEEE-754 bit pattern.
+
+### Measurement corrections
+
+- Prefill: 584 tok/s at 1,762 tokens and 846 tok/s at 7,012 on an unseen prompt
+  in a fresh process. A previously reported 9,892 tok/s was a warmed-cache
+  artifact and is withdrawn; the corrected figure agrees with the v0.2 baseline.
+- The MXFP8 table is not 2x slower at prefill; the two tables are within 1-3%.
+- Expert projections are mixed (IQ1_M, IQ2_XXS, IQ2_XS), not uniformly IQ1_M.
+
+### Known limits
+
+The task battery saturates, so it does not rank the Engram tables; no scored
+quality comparison or long-context comparison exists. Profile switching is at
+startup only. See `docs/KNOWN_ISSUES.md`.
+
 ## [0.2.0] - 2026-12-15
 
 Five changes on top of the 0.1.0 baseline, one patch each. Tag `v0.2.0`; the
