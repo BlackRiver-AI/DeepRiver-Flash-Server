@@ -154,3 +154,14 @@ server-log excerpts), and `benchmarks/data/features.json` (capability matrix);
 3. Measure the isolated effect of the Markov drafter Q4 quantization and lazy
    vision, both currently "not measured yet".
 4. Validate retrieval beyond 32K tokens before making any long-context claim.
+
+## Repository infrastructure
+
+`.github/workflows/checks.yml` checks out the pinned engine submodule, verifies
+`vendor/UPSTREAM` against the checked-out commit and runs
+`scripts/check-publication.sh --history`: no personal paths, no credentials, no
+compiled artefacts, the patch series reproduces byte-for-byte against
+`patches/patched-tree.sha256`, Python and shell parse, JSON parses, and the
+commit history is scanned. `.github/workflows/docs.yml` resolves every relative
+Markdown link in this repository's own documentation. Both run on pull requests,
+on pushes to `main` and on demand; both pass at the current `main`.
