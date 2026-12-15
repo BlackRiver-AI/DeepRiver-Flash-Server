@@ -30,10 +30,11 @@ jobs:
           from pathlib import Path
           from urllib.parse import unquote
 
-          # share/ holds the engine's installed licence texts, whose relative
-          # links point into the engine tree and cannot resolve here.
+          # share/ and lib/ hold engine-installed material (licence texts and
+          # the exported SDK); their relative links resolve inside the engine
+          # tree, not here.
           skip = {".git", "vendor", "build", "deps", "cache", "logs", "run",
-                  "artifacts", "share", "node_modules", "__pycache__"}
+                  "artifacts", "share", "lib", "node_modules", "__pycache__"}
           link = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
           scheme = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
