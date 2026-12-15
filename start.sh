@@ -114,11 +114,11 @@ fi
 : "${ALLOW_COEXIST:=0}"
 : "${DSPARK_ENABLED:=0}"
 : "${VISION_ENABLED:=0}"
-# A prompt-cache directory that is explicitly empty or one of off/none/no/0
-# disables the disk tier. Written as ${VAR-default} so an empty value survives:
-# with ${VAR:-default} an explicit "off" could only be expressed as a directory
-# named off, which used to create and use a real cache.
-: "${CACHE_DISK-$PROJECT_DIR/cache}"
+# CACHE_DISK is a directory; an empty or unset value means the project cache,
+# as the configuration documents. The reserved words below disable the disk
+# tier for real: they used to be passed through as a directory name, which
+# created and used a cache called "off".
+: "${CACHE_DISK:=$PROJECT_DIR/cache}"
 case "${CACHE_DISK}" in
   off|none|no|0) CACHE_DISK="" ;;
 esac
