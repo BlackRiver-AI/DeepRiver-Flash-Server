@@ -118,12 +118,58 @@ what it is for.
   ignored and reported.
 - The real-model test still passes, and the base checkpoint is still rejected.
 
+## 2e. Per-expert execution (patch 0010)
+
+`ds41_lora_apply_slots()` applies the same projection per routed slot: a slot
+`s` has expert `ids[s]`, input `x + s*k` (its SwiGLU output) and output
+`y + s*m` (its down projection); `a` is [expert][rank][k] and `b` is
+[expert][m][rank]. Negative ids are skipped. Each slot's result is exactly
+`ds41_lora_apply` on that expert's pair, so the accumulation order is the same
+and the same 0-ULP contract holds.
+
+Injection point: `v41_decode.cpp` writes `d->down6[slot]`, and the routing
+weight is applied later by `ds41_v41_hc_expand_sum`, so adding the delta to
+`down6[slot]` gives it the route weight exactly once — no double-weighting.
+
+Tested against the scalar reference at the production geometry: 384 experts,
+6 slots, 5120x2304, ranks 1/2/4, with and without a dropped slot, plus a
+30-slot grouped-verification case and duplicate experts across slots. All
+bit-exact.
+
+## 2f. Runtime ownership (patch 0010)
+
+`runtime/lora_runtime.{h,cpp}` — `ds41_lora_load()`:
+
+- validates before it allocates, so an incompatible file costs only the parse;
+- uploads every site's halves to owned device buffers, and accounts the bytes;
+- derives an identity from the adapter's own tensor bytes plus rank and alpha;
+- owns scratch for a full routed batch (128 slots x rank), so no call site
+  allocates;
+- exposes per-(layer, kind) device pointers and geometry;
+- keeps the adapter loaded but inactive at strength 0;
+- frees everything on one path, safe on null.
+
+Measured against the real adapter:
+
+```
+sites=122 device_bytes=459702784 identity=69a54ef2780b8b5c
+layer 0 attention  rank=1 k=8192 m=5120, layer 0 experts per-expert 384,
+Engram only on layers 1 and 14, identity stable across loads
+freed 438 MiB, base checkpoint refused as an adapter
+```
+
+**Memory consequence.** The adapter is 459.7 MB of device memory. The launcher's
+expert-cache budget does not know about it yet: loading the adapter without
+changing the budget would take that memory from the expert cache. Accounting
+for it in `tools/preflight.py` and the resolved cache size is required before
+the adapter is enabled in production, and is not done.
+
 ## 3. What remains before execution
 
-1. ~~Rank-1 delta execution~~ — **done** for dense shapes by patch 0009
-   (`ds41_lora_apply`), including general rank. Still missing: the per-expert
-   variant for `ffn_down_exps`, and wiring the kernel into the decoder at each
-   site.
+1. ~~Rank-1 delta execution~~ — **done** for dense shapes (patch 0009) and for
+   routed experts (patch 0010), general rank, both bit-exact against the
+   reference. **Still missing: wiring either into the decoder.** No adapter
+   arithmetic runs during inference yet.
 2. **Expert streaming.** `ffn_down_exps` weights are streamed, never resident,
    so the delta must be applied in the expert kernel (before the output is
    written) or folded into the staged row on admission. Folding into the row

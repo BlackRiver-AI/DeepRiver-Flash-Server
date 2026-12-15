@@ -7,3 +7,4 @@ e6d25b03831bb117533c448561ce5ad26e8fb1a2872afdcac2fce03ff9b2a99a  0001-loader-co
 559e72e6f7fe8296f7e4b2c25441c387d70bb245c70256fa231f6794fb648a42  0007-iq1m-verification-schedule-and-harness.patch
 23cb35eba28ba31924e6d59a9deed91351e75f84cae05e828c4358c320c22ef3  0008-deepseek-lora-adapter-probe.patch
 c0c9cd6b815ae0aa43a92e6e3ed3fbd44dc5568478d1ae2c7f819a8e5c37fb87  0009-deepseek-lora-lowrank-kernel.patch
+ff13047bbf94b243c672d137e4998942e8e76a883072ed31e5c7cc365ef4dcdd  0010-deepseek-lora-runtime.patch
