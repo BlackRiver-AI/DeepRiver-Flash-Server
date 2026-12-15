@@ -13,6 +13,14 @@ contributes the patch series in `patches/` and the launcher, preflight,
 benchmark and validation tooling. The checkpoint is AtomicChat's quantization
 of DeepSeek's model.
 
+## [0.3.1] - 2026-12-15
+
+- `start.sh --context N` starts the engine with a smaller context than the
+  configuration for that run only (512..2097152), applied after the config so it
+  always wins and validated before the preflight sizes the KV budget. The
+  configured maximum stays the default; the flag exists for a session that does
+  not need the whole window.
+
 ## [0.3.0] - 2026-12-15
 
 Three capabilities on the unchanged backbone, one adapter defect fixed, and two

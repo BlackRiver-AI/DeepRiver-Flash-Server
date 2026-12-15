@@ -24,6 +24,7 @@ PRINT_ONLY=0
 ALLOW_COEXIST_CLI=0
 PROFILE_ID=""
 LIST_PROFILES=0
+CONTEXT_CLI=""
 
 usage() {
   sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -37,6 +38,7 @@ Options:
   --allow-coexist    Allow launching beside ComfyUI/other GPU workloads.
   --config PATH      Use another configuration file.
   --profile ID       Start one of config/model-profiles.json's profiles.
+  --context N        Context tokens for this start (default: the configured value).
   --list-profiles    Print the profile table with availability and exit.
   -h, --help         This text.
 EOF
@@ -51,6 +53,7 @@ while [[ $# -gt 0 ]]; do
     --allow-coexist) ALLOW_COEXIST_CLI=1 ;;
     --config) CONFIG_FILE="${2:?--config needs a path}"; shift ;;
     --profile) PROFILE_ID="${2:?--profile needs an id}"; shift ;;
+    --context) CONTEXT_CLI="${2:?--context needs a token count}"; shift ;;
     --list-profiles) LIST_PROFILES=1; DRY_RUN=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "start.sh: unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -134,6 +137,7 @@ esac
 : "${PREFILL_BATCH:=2048}"
 
 if [[ "$ALLOW_COEXIST_CLI" == 1 ]]; then ALLOW_COEXIST=1; fi
+
 # --- model profiles --------------------------------------------------------
 # One backbone, four published names. A profile only decides which Engram table
 # is streamed and whether an adapter is applied; both are startup-time choices,
@@ -244,6 +248,19 @@ mkdir -p "$LOG_DIR" "$RUN_DIR" "$PROJECT_DIR/cache"
 # --- helpers ---------------------------------------------------------------
 
 say()  { printf '%s\n' "$*"; }
+
+# A context chosen for this start. It is applied after the configuration so it
+# always wins, and it is validated before the preflight sizes the KV budget. The
+# engine's configured maximum stays the default; this only lowers it for a start
+# that does not need the whole window.
+if [[ -n "${CONTEXT_CLI:-}" ]]; then
+  if ! [[ "$CONTEXT_CLI" =~ ^[0-9]+$ ]] || (( CONTEXT_CLI < 512 || CONTEXT_CLI > 2097152 )); then
+    echo "start.sh: --context must be 512..2097152 tokens" >&2
+    exit 2
+  fi
+  CONTEXT="$CONTEXT_CLI"
+  say "  context override  $CONTEXT tokens for this start"
+fi
 fail() { printf 'start.sh: %s\n' "$*" >&2; exit 1; }
 
 require_cmd() {
