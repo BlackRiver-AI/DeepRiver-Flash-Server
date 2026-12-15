@@ -135,16 +135,27 @@ The first V0.3 measurement campaign re-scoped the roadmap; the evidence is in
 
 ## Current optimisation priorities
 
-- **P2, next:** expert read synchronisation and double buffering. Target the
-  measured 1.0-19.6 ms host wait per token at 1.45-6.35 MiB SSD read/token.
-- **P3:** Engram AIO / `O_DIRECT`. Target the measured 7.32-7.50 us/row read
-  CPU and the page-cache pressure during long prompts.
-- **P4:** 256-token prompt checkpoints. Target recomputation after divergent
-  agent turns.
-- **P5:** startup mapping and expert-seed overlap. Target the measured
-  91,687-101,981 ms load.
-- **P6:** adaptive draft gating. Per-request EMA of accepted/proposed tokens;
-  stop drafting below a threshold and fall back to exact plain decode.
+Re-scoped by the V0.3 investigation (`reports/v03-investigation.md`); the
+earlier ordering assumed the decode path was I/O-stalled and that is not what
+the measurements show.
+
+- **P7, next:** multi-row expert verification. Five rows cost 101 ms against
+  46 ms for one; the marginal row runs at 3-4 GB/s. This is the largest
+  measured inefficiency and it multiplies with speculation (issue #9).
+- **P2 (re-scoped):** prefetch coverage, not the route copy. 63-72% of misses
+  are prefetched today; the 89 GiB cache hides the rest with little margin
+  (40 GiB collapses to 11.5 tok/s).
+- **P5:** process-start cost. Load is 92-102 s and the first requests run at
+  55-75% of steady state; a workload-informed seed attacks the second half.
+- **P4:** 256-token prompt checkpoints for divergent agent turns.
+- **P3 (deprioritised):** Engram AIO / `O_DIRECT`. 7.3-7.5 us/row with 0.00 ms
+  exposed wait; no evidence of a stall to remove.
+- **P6 (mostly done upstream):** the draft policy already adapts width,
+  probes and uses a learned confidence head. The remaining cost is
+  verification, not the gate.
+
+No v0.3.0 release is planned on these measurements alone: they correct the
+record and re-scope the work, but no throughput patch has been accepted yet.
 
 `ROADMAP.md` has the problem, approach, expected benefit, risk and acceptance
 evidence for each item. Nothing is promised.
