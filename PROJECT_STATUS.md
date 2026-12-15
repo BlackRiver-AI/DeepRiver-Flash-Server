@@ -109,6 +109,9 @@ The first V0.3 measurement campaign re-scoped the roadmap; the evidence is in
 - Refuted: five drafted rows route to ~30 distinct experts, so cross-row
   weight reuse has almost nothing to exploit.
 - End to end the change is inside session variance; no speedup is claimed.
+  Clean campaign after the change: code 34.21, prose 21.51, reasoning 33.07
+  tok/s against 35.95 / 21.16 / 30.32 before it
+  (`benchmarks/data/20261215-073620-v0.3-final.json`).
 - Remaining limit: IQ1_M dequantisation throughput, 165 GB/s gate/up and
   117 GB/s down against 203 GB/s for IQ2_XXS. Reaching that would cut
   verification from 104 to ~86 ms and take code decode from ~39 to ~45 tok/s.
