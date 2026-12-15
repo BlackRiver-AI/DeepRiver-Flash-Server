@@ -145,8 +145,31 @@ The first V0.3 measurement campaign re-scoped the roadmap; the evidence is in
 - `lora_adapter_test` validates the real adapter (compatible, rank 1, 122
   pairs, 384 experts per site, no mismatches) and that the base checkpoint is
   rejected as an adapter. Skips without model files so CI stays green.
-- **Not implemented:** delta execution (attention, experts, Engram), cache
-  identity, profiles, DSpark interaction. See `reports/v03-lora-status.md`.
+- Patches 0009-0012 add the low-rank kernels (bit-exact against a scalar
+  reference), runtime ownership, the four integrated call sites, memory
+  accounting in `start.sh` and an adapter-aware cache identity. The real
+  adapter (244 tensors, 122 sites, 459,703,296 B) loads and executes.
+- Patch 0015 fixes the one real defect found: a wide batch keeps its routed
+  SwiGLU rows in FP16 and the adapter read the float buffer nothing wrote, so
+  every prefill wider than 16 tokens used uninitialised memory. With that
+  fixed, speculative and serial greedy output are byte-identical on six
+  prompts across three processes.
+- **Not implemented:** dynamic profile switching, a benchmark-corpus and
+  scored-quality campaign. See `reports/v03-lora-status.md`.
+
+## Native MXFP8 Engram (branch `feature/native-mxfp8-engram`)
+
+- The published MXFP8 table (202,758,032,592 B) is byte-verified against the
+  publisher's LFS SHA-256 and is the same tensor at the same geometry as the
+  table inside the checkpoint, re-encoded from IQ4_NL to type 43.
+- Measured: it is **not** a re-encode of the IQ4_NL data. 14.6% of its values
+  fall where IQ4_NL has no code at all and 3.3% disagree in sign, so it carries
+  finer information, consistent with derivation from the publisher's BF16 table.
+- `DS41_ENGRAM_PATH` selects it at startup; the checkpoint's own table stays the
+  default and its files are untouched. The selection becomes part of the
+  prompt-cache identity (`engram=` in the identity line).
+- Cost: cold prefill 443 ms against 220 ms for IQ4_NL on the same 2173-token
+  prompt (2.0x); decode within noise. See `reports/v03-mxfp8-engram.md`.
 
 ## Confirmed working
 
