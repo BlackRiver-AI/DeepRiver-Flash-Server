@@ -100,6 +100,20 @@ The first V0.3 measurement campaign re-scoped the roadmap; the evidence is in
 - Long context: prefill 1,009 tok/s at 65K and 986 at 130K; decode 28.5 tok/s
   at 130K; single-fact retrieval 8/8 at 16K–260K.
 
+## P7 multi-row verification (in progress)
+
+- Bit-exact harness `deepseek41flash_expert_verify_bench_test`: 84 cases,
+  widths 1-8, IQ1_M and IQ2_XXS, three routing patterns, zero mismatches.
+- Accepted: IQ1_M gate/up now uses the task-major schedule at 2-6 columns
+  (1.78x at shared routing, 1.06x at the real routing, never slower).
+- Refuted: five drafted rows route to ~30 distinct experts, so cross-row
+  weight reuse has almost nothing to exploit.
+- End to end the change is inside session variance; no speedup is claimed.
+- Remaining limit: IQ1_M dequantisation throughput, 165 GB/s gate/up and
+  117 GB/s down against 203 GB/s for IQ2_XXS. Reaching that would cut
+  verification from 104 to ~86 ms and take code decode from ~39 to ~45 tok/s.
+- Report: `reports/v03-p7-verification.md`.
+
 ## Confirmed working
 
 - Loads the pinned 7-shard checkpoint with the Engram table in shard 3 of 7;

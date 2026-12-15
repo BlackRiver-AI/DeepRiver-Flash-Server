@@ -319,3 +319,26 @@ Recorded so they are not re-attempted as if untried.
 | Using the 1M context as a validated retrieval claim | Rejected | Allocation is not retrieval. Beyond 32K tokens is unmeasured. |
 | Reporting sampled speculative decoding as distributionally equivalent | Rejected | RNG streams differ; equivalence is not proven. |
 | Reporting a V0.1 prefill number from the campaign data | Not possible | No V0.1 prefill campaign record exists; the only V0.1 numbers are the baseline log and `artifacts/v0.1/stats-after.txt` (aggregate 361.5 tok/s prefill over mixed requests), which is not the same protocol. |
+
+## Patch 0007 — IQ1_M verification schedule and the expert-verify harness
+
+**Symptom.** Five-row speculative verification measured ~101 ms against ~46 ms
+for a single-row step, and was the largest single cost in a cycle.
+
+**Root cause.** The grouped expert GEMV already reads each expert's weights once
+for all rows routed to it, so there was little reuse left to add. Verification
+cost is set by two things: the number of *distinct* experts the rows select
+(about 30 at width 5 — drafted rows barely overlap), and how fast the IQ1_M
+dequantiser turns those bytes into products (165 GB/s gate/up and 117 GB/s down,
+against 203 GB/s for IQ2_XXS through the same code).
+
+**Change.** For IQ1_M, the 1214 build's routed expert type, gate/up uses the
+task-major schedule at 2-6 columns. It is 1.78x faster when rows share experts,
+1.40x at partial overlap and 1.06x at the routing the model actually produces,
+never slower, and bit-identical. `tests/expert_verify_bench_test.cpp` is the
+harness that measured it and keeps checking it: 84 cases, grouped against the
+single-slot launch, refusing to time a case that is not exact.
+
+**Effect.** A genuine kernel-level gain and an end-to-end change inside session
+variance; it is not claimed as a throughput improvement. The report, including
+the variants that lost, is `reports/v03-p7-verification.md`.

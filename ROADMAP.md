@@ -19,7 +19,7 @@ The reference machine, measurement protocol and known limitations are in
 | P4 | 256-token prompt checkpoints | Proposed, not started |
 | P5 | Startup mapping and expert-seed overlap | Open: 92-102 s load, first requests at 55-75% of steady state |
 | P6 | Adaptive draft gating | Already implemented upstream (acceptance EMA, cost model, probing, learned confidence); the cost is in multi-row verification |
-| P7 | Multi-row expert verification efficiency | New, measured: five rows cost 2.2x a one-row pass |
+| P7 | Multi-row expert verification efficiency | Harness landed; IQ1_M gate/up moved to task-major (kernel-level 1.06-1.78x, end-to-end neutral). Remaining limit is IQ1_M decode throughput: 165 GB/s against 203 for IQ2_XXS |
 
 The measurements behind this table are in
 [`reports/v03-investigation.md`](reports/v03-investigation.md).
@@ -82,6 +82,32 @@ pressure.
 **Evidence that justified acceptance.** Fresh prefill campaign records at
 8,171, 16,314 and 32,596 prompt tokens, plus the `map_ms` and `unmap_ms`
 figures in the server log.
+
+---
+
+## P7. Multi-row expert verification efficiency
+
+**Status:** harness landed, one schedule change accepted, real limit
+identified. Report: [`reports/v03-p7-verification.md`](reports/v03-p7-verification.md).
+
+**What was measured.** A bit-exact harness
+(`deepseek41flash_expert_verify_bench_test`) times the grouped expert GEMV
+against the single-slot reference for IQ1_M and IQ2_XXS, widths 1-8, three
+routing patterns.
+
+**What was accepted.** IQ1_M gate/up now uses the task-major schedule at the
+widths verification uses: 1.78x faster when rows share experts, 1.40x at
+partial overlap, 1.06x at the routing the model actually produces. Bit-exact,
+never slower. End to end it is inside noise, and is not claimed as a speedup.
+
+**What was refuted.** Five drafted rows route to about 30 distinct experts, so
+"one weight tile serves several rows" has almost nothing to exploit on this
+workload.
+
+**What remains.** IQ1_M dequantisation throughput: 165 GB/s gate/up and
+117 GB/s down, against 203 GB/s for IQ2_XXS on identical code paths. Reaching
+IQ2_XXS's rate would cut verification from 104 to ~86 ms and take code decode
+from ~39 to ~45 tok/s.
 
 ---
 
