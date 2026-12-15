@@ -10,3 +10,4 @@ c0c9cd6b815ae0aa43a92e6e3ed3fbd44dc5568478d1ae2c7f819a8e5c37fb87  0009-deepseek-
 ff13047bbf94b243c672d137e4998942e8e76a883072ed31e5c7cc365ef4dcdd  0010-deepseek-lora-runtime.patch
 e6be35428d5232a25c3f967cbdc09d7f0effe076c31d5c1b5bdc2fefcb15f9f2  0011-deepseek-lora-inference-wiring.patch
 cd944e11c164781704ded0beb38fd66532e4f669190cdd7e393eaa24ec000789  0012-deepseek-lora-cache-identity.patch
+560c61f44a4c8a0f490aa2708dc9ffb1a2cdd6a8797ff2edd80c2b4e2a45cebe  0013-deepseek-lora-dspark-guard-and-scratch.patch

@@ -244,19 +244,70 @@ JSON arguments.
 **DSpark under the adapter: greedy equivalence fails.** Same adapter, same
 prompts, greedy, 128 tokens: code identical, but reasoning and prose differ
 (327 vs 325 and 586 vs 580 characters). Without an adapter the same three
-prompts were byte-identical in earlier sessions, so this is introduced by the
-adapter path, not pre-existing.
+prompts were byte-identical in earlier sessions.
 
-Draft acceptance under the adapter measured 85/89, 87/111 and 46/70 — plausible
-values, so the drafter itself runs; the divergence is in the target's
-verification path. That is where the investigation belongs: the verification
-pass evaluates several rows per forward, and one of the four sites must receive
-a different contribution per row than the same token does in a one-row step.
-The Engram site (computed once outside the per-row expert loop) and the routed
-delta (applied over `n * 6` slots before the hc expand) are the two candidates.
+## 2i. The DSpark divergence, measured (patch 0013)
 
-Until that is found, **speculative execution with an adapter is not supported**;
-the non-speculative path is validated. Do not enable both together.
+The first report above guessed at the cause. Measurement replaced the guesses.
+
+**Method.** Identical binary, adapter and greedy settings; `max_tokens` 96-128;
+prompt caching off (`CACHE_RAM_BYTES=0`, `CACHE_DISK=off`) so every request is a
+fresh prefill; a diagnostic bit mask (`DS41_LORA_SITES`) that disables site
+classes one at a time. Bit 0 attention, 1 routed down, 2 shared down, 3 Engram;
+unset means all four run. It exists to bisect a defect, never as a model
+profile.
+
+**What the mask showed.** With *every* class disabled the adapter still
+perturbed one prompt, so the cause was not a row-dependent low-rank
+contribution. What differed was the reduction scratch: all four classes shared
+one `t` buffer while the expert store's read-overlap callback enqueues the
+shared-expert launches. Giving each class its own scratch region fixed the
+prose and reasoning divergence:
+
+| config | code | reason | prose | math | struct | instr |
+| --- | --- | --- | --- | --- | --- | --- |
+| no adapter, spec vs serial | same | same | same | same | same | same |
+| adapter, shared scratch | same | DIFF | DIFF | DIFF | same | DIFF |
+| adapter, per-class scratch | same | same | same | DIFF | same | DIFF |
+
+Each cell is a byte comparison of the emitted tokens between speculative and
+serial decoding, same process, same settings. Before the scratch change prose
+also varied *between processes* (three launches of the same binary produced
+three different paragraphs) and was stable within one — the signature of a
+shared temporary rather than of wrong arithmetic.
+
+**What is still open.** `math` and `instr` still differ, and they differ under
+*every* single-class mask, so no one class explains them. They also differ with
+all four classes disabled, which means the residual is not adapter arithmetic
+at all: the low-rank kernels do not run in that configuration, yet the emitted
+tokens change once the adapter is resident. Expert-cache size is not the cause
+(forcing `EXPERT_CACHE_BYTES` down by 468 MB with no adapter leaves the output
+byte-identical). The remaining difference between the two configurations is the
+adapter's device allocations: 244 per-site buffers allocated between the
+engine's own allocations. The working hypothesis is therefore that the
+adapter's residency perturbs a latent out-of-bounds or uninitialised read
+somewhere in the engine — a pre-existing defect, not new adapter code.
+
+This is recorded as unresolved rather than papered over. It is the reason the
+guard below exists.
+
+**Guard (A1).** The server now refuses the combination outright, where the
+requested backend is known:
+
+```
+A native adapter (DS41_LORA) and DSpark speculative decoding are not supported
+together: speculative verification does not reproduce the serial greedy
+sequence with an adapter active. Start with --speculative none, or set
+DS41_LORA_SCALE=0, or set DS41_LORA_ALLOW_SPECULATIVE=1 to run the unsupported
+combination.
+```
+
+The opt-in exists so the investigation can reproduce the failure; it is not a
+supported configuration. Non-speculative adapter inference remains validated.
+
+**Regression test.** `deepseek41flash_lora_runtime_test` now asserts that the
+four site classes receive four distinct scratch regions, which the previous
+shared buffer could not satisfy.
 
 ## 3. What remains before execution
 
