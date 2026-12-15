@@ -1,0 +1,97 @@
+# Native DeepSeek GGUF LoRA — status
+
+**Branch:** `feature/deepseek-native-lora`
+**State:** inspection and compatibility validation implemented and tested.
+Execution is **not** implemented; the adapter is never applied.
+
+This branch exists so the feature is real, reviewable and unblocked rather than
+a task list. Nothing here changes behaviour on `main`.
+
+## 1. The adapter
+
+`DeepSeek-V4.1-Flash-1214-Uncensored-LoRA.gguf` (459,721,984 B, MIT-licensed
+distribution from AtomicChat) is not a conventional multi-rank LoRA. It is a
+**rank-1 abliteration adapter** written by a direction-extraction pass:
+
+```
+general.type = adapter      adapter.type = lora      adapter.lora_alpha = 1.0
+atomic.abliterate.rank = 1  sites = 122  writers = noembd
+roles: attn 40, experts 40, shexp 40, engram 2
+```
+
+244 F32 tensors = 122 `lora_a`/`lora_b` pairs:
+
+| site | a shape | b shape | base tensor |
+| --- | --- | --- | --- |
+| `attn_output_b` | [8192, 1] | [1, 5120] | [8192, 5120] |
+| `ffn_down_exps` | [2304, 1, 384] | [1, 5120, 384] | [2304, 5120, 384] |
+| `ffn_down_shexp` | [2304, 1] | [1, 5120] | [2304, 5120] |
+| `engram_kv` (layers 1, 14) | [6144, 1] | [1, 25600] | [6144, 25600] |
+
+It targets exactly the projections this campaign has been profiling: the
+attention output projection and both down projections, per expert and shared,
+plus the two Engram layers.
+
+## 2. What is implemented (patch 0008)
+
+`runtime/lora_adapter.{h,cpp}` — `ds41_lora_probe()`:
+
+- parses `general.type`, `adapter.type`, `adapter.lora_alpha` and
+  `general.name` from any GGUF;
+- walks every `blk.<L>.<target>.weight.lora_a|.lora_b` tensor, groups the
+  halves, and resolves each site to the **base tensor of this checkpoint by
+  name** — not by a table of expected adapters;
+- validates rank agreement between halves, `a.dim[0] == base.dim[0]`,
+  `b.dim[1] == base.dim[1]`, and the per-expert third dimension against the
+  base expert count;
+- classifies sites into attention / routed down / shared down / Engram, and
+  reports unpaired halves, unknown targets and missing base tensors instead of
+  guessing;
+- computes the conventional `alpha / rank` scale.
+
+`tests/lora_adapter_test.cpp` runs against the real adapter when
+`DS41_TEST_MODEL_ROOT` and `DS41_LORA_GGUF` are set, and skips (exit 77)
+otherwise so hosted CI stays green. It also checks that the **base checkpoint
+is rejected** as an adapter, which is the failure mode a naive reader would
+miss.
+
+Result on the real files:
+
+```
+ds41: lora .../Uncensored-LoRA.gguf: compatible rank=1 alpha=1.000 scale=1.000
+      pairs=122 experts=384 targets{attn=40 exps=40 shexp=40 engram=2}
+PASS
+```
+
+## 3. What remains before execution
+
+1. **Rank-1 delta execution.** For rank 1 the delta is `scale * b (a · x)`: one
+   dot product and one rank-1 update per site. It needs a HIP kernel for the
+   attention output projection and both down projections, plus a per-expert
+   variant for `ffn_down_exps` where the expert index selects `a`/`b`.
+2. **Expert streaming.** `ffn_down_exps` weights are streamed, never resident,
+   so the delta must be applied in the expert kernel (before the output is
+   written) or folded into the staged row on admission. Folding into the row
+   would modify a cache-resident copy of the weights — that is a design
+   decision with memory and cache-key consequences and must not be done
+   casually.
+3. **Engram.** The two Engram sites edit a table that lives on NVMe and is read
+   row by row; applying an adapter there means per-row correction at read time,
+   with its own cost.
+4. **Cache identity.** Adapter identity plus scale must join the prompt-cache
+   key, and a change of adapter must invalidate KV and DSpark state.
+5. **Profiles.** `DeepRiver-V4.1-Flash` and `DeepRiver-V4.1-Flash-Uncensored`
+   as two model ids over one resident backbone, with the existing
+   `blackriver-deepriver-flash-1214` kept for compatibility.
+6. **Measurement.** DSpark acceptance with the adapter active is expected to
+   change; it must be measured, not assumed.
+
+## 4. Why it stops here
+
+The remaining steps are not bookkeeping: (1) and (2) are kernel work on the
+streamed expert path, (3) touches the Engram read path, and (4) touches cache
+identity — each with its own correctness harness. Starting them without the
+budget to validate would leave a branch that looks further along than it is.
+
+What is here is a tested, reusable component with a real adapter proven
+compatible, plus an explicit list of what execution still requires.

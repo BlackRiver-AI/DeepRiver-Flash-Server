@@ -19,6 +19,7 @@ The reference machine, measurement protocol and known limitations are in
 | P4 | 256-token prompt checkpoints | Proposed, not started |
 | P5 | Startup mapping and expert-seed overlap | Open: 92-102 s load, first requests at 55-75% of steady state |
 | P6 | Adaptive draft gating | Already implemented upstream (acceptance EMA, cost model, probing, learned confidence); the cost is in multi-row verification |
+| L | Native DeepSeek GGUF LoRA | Probe + validation landed on `feature/deepseek-native-lora`; execution not implemented |
 | P7 | Multi-row expert verification efficiency | Harness landed; IQ1_M gate/up moved to task-major (kernel-level 1.06-1.78x, end-to-end neutral). Remaining limit is IQ1_M decode throughput: 165 GB/s against 203 for IQ2_XXS |
 
 The measurements behind this table are in

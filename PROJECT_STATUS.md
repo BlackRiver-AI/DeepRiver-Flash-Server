@@ -129,10 +129,24 @@ The first V0.3 measurement campaign re-scoped the roadmap; the evidence is in
   over four decodes, **100.0% distinct-expert share** (no cross-row reuse at
   all), widths 2-6 all present (4 most common), and experts routed through
   **three** types: IQ1_M 55%, IQ2_XXS 31%, IQ2_XS 15%.
-- Harness extended to IQ2_XS: 126 cases, 0 mismatches. Down is 12-15% behind
-  gate/up for **every** type, so that deficit is a shape effect, not
-  dequantisation (§20).
+- Harness extended to IQ2_XS: 126 cases, 0 mismatches. Down is behind gate/up
+  for every type — 31.6% (IQ1_M), 19.7% (IQ2_XXS), 24.3% (IQ2_XS) — so the
+  shape dominates but a quantization interaction is not excluded (§20).
 - Report: `reports/v03-p7-verification.md`.
+
+## Native LoRA (branch `feature/deepseek-native-lora`)
+
+- Inspected the AtomicChat adapter: a **rank-1 abliteration adapter**, alpha
+  1.0, 122 sites — 40 attention output, 40 routed down (per expert), 40 shared
+  down, 2 Engram.
+- Patch 0008 adds `ds41_lora_probe()`: GGUF adapter parsing, target resolution
+  against the bound base tensors, rank/shape/expert-count validation, role
+  classification and `alpha / rank` scaling. Off by default, no execution.
+- `lora_adapter_test` validates the real adapter (compatible, rank 1, 122
+  pairs, 384 experts per site, no mismatches) and that the base checkpoint is
+  rejected as an adapter. Skips without model files so CI stays green.
+- **Not implemented:** delta execution (attention, experts, Engram), cache
+  identity, profiles, DSpark interaction. See `reports/v03-lora-status.md`.
 
 ## Confirmed working
 
