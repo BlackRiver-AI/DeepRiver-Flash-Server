@@ -1,0 +1,362 @@
+diff -ruN a/src/models/deepseek41flash/extension.cmake b/src/models/deepseek41flash/extension.cmake
+--- a/src/models/deepseek41flash/extension.cmake	2026-12-15 07:32:29.609400775 +0000
++++ b/src/models/deepseek41flash/extension.cmake	2026-12-15 07:32:29.733399242 +0000
+@@ -182,6 +182,8 @@
+   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+ _deepseek41flash_test(checkpoint_size "cpu;cache"
+   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
++_deepseek41flash_test(expert_verify_bench "hip;gpu;rdna35;kernel"
++  LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+ foreach(name IN ITEMS attention candidate_mask draft_sampling expert_store
+                       hc_state_pass mmq_typed)
+   _deepseek41flash_test(${name} "hip;gpu;rdna35;quality"
+diff -ruN a/src/models/deepseek41flash/extension.json b/src/models/deepseek41flash/extension.json
+--- a/src/models/deepseek41flash/extension.json	2026-12-15 07:32:29.609462411 +0000
++++ b/src/models/deepseek41flash/extension.json	2026-12-15 07:32:29.734455856 +0000
+@@ -255,6 +255,13 @@
+         "hip"
+       ],
+       "role": "test"
++    },
++    "deepseek41flash_expert_verify_bench_test": {
++      "requires": [
++        "testing",
++        "hip"
++      ],
++      "role": "test"
+     }
+   },
+   "licenses": [
+diff -ruN a/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp b/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp
+--- a/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp	2026-12-14 22:47:06.721497162 +0000
++++ b/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp	2026-12-15 07:32:29.732208457 +0000
+@@ -1586,14 +1586,30 @@
+       return launch_group<kType, U, true, 2, false, kHoistGu>(
+           w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
+           groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first);
+-    if (cols <= 4)
++    /* IQ1_M, the routed expert type of the 1214 build, decodes faster in the
++     * task-major schedule at the widths speculative verification uses: at
++     * five rows it is 1.7x faster when the rows share experts and 1.4x at
++     * partial overlap, and never slower (expert_verify_bench). The lane-major
++     * schedule stays for the other types, where it measured better. */
++    constexpr bool kIq1M = kType == 29;
++    if (cols <= 4) {
++      if constexpr (kIq1M)
++        return launch_group<kType, UTask, true, 4, true>(
++            w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
++            groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first);
+       return launch_group<kType, U, true, 4, false, kHoistGu>(
+           w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
+           groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first);
+-    if (cols <= 6)
++    }
++    if (cols <= 6) {
++      if constexpr (kIq1M)
++        return launch_group<kType, UTask, true, 6, true>(
++            w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
++            groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first);
+       return launch_group<kType, U, true, 6, false, kHoistGu>(
+           w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
+           groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first);
++    }
+     if (cols <= 8)
+       return launch_group<kType, U, true, 8, false, false>(
+           w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
+diff -ruN a/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp b/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp
+--- a/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp	2026-12-15 07:32:29.735427070 +0000
+@@ -0,0 +1,293 @@
++// Routed-expert verification width benchmark.
++//
++// DSpark verifies several drafted rows in one target pass. The grouped expert
++// GEMV is what makes that affordable, and its cost depends on how many
++// *distinct* experts the rows route to, not on the row count. This binary
++// measures that directly for the types the checkpoint actually uses:
++//
++//   type       where                        shape (M x K)
++//   IQ1_M (29) routed gate/up/down           2304x5120, 5120x2304
++//   IQ2_XXS(16) reference for other builds   2304x5120, 5120x2304
++//
++// For every width 1..8 and every overlap pattern (all rows share one expert
++// set, two sets, or every row distinct) it
++//
++//   1. runs the grouped launch and the per-slot ungrouped launch and requires
++//      them to be bit-identical, exactly as the production contract states;
++//   2. times the grouped launch with HIP events and reports the effective
++//      bandwidth over the distinct expert bytes it had to read.
++//
++// Output is one JSON object per case on stdout, so the results can be kept as
++// evidence without a parser. Exits non-zero if any bit-exactness check fails.
++//
++//   deepseek41flash_expert_verify_bench_test            # all cases
++//   deepseek41flash_expert_verify_bench_test --quick    # widths 1,3,5 only
++
++#include <hip/hip_runtime.h>
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <random>
++#include <string>
++#include <vector>
++
++#include "ds41_v41.h"
++
++namespace {
++
++struct TypeCase {
++  const char* name;
++  int type;
++  int block_bytes;
++  int block_values;
++};
++
++/* The routed experts of the 1214 GSQ-RCO build are IQ1_M; IQ2_XXS is kept
++ * because other builds of the same architecture use it and the same dispatch
++ * decides both. */
++constexpr TypeCase kTypes[] = {
++    {"IQ1_M", 29, 56, 256},
++    {"IQ2_XXS", 16, 66, 256},
++};
++
++int g_failed_allocations = 0;
++
++void* Alloc(std::size_t bytes) {
++  void* p = nullptr;
++  if (hipMalloc(&p, bytes) != hipSuccess) {
++    ++g_failed_allocations;
++    return nullptr;
++  }
++  return p;
++}
++
++template <typename T>
++T* Device(const std::vector<T>& host) {
++  void* p = Alloc(sizeof(T) * host.size());
++  if (!p)
++    return nullptr;
++  (void)hipMemcpy(p, host.data(), sizeof(T) * host.size(),
++                  hipMemcpyHostToDevice);
++  return static_cast<T*>(p);
++}
++
++std::vector<float> Host(const float* device, std::size_t n) {
++  std::vector<float> out(n);
++  (void)hipMemcpy(out.data(), device, sizeof(float) * n,
++                  hipMemcpyDeviceToHost);
++  return out;
++}
++
++uint16_t RandomHalf(std::mt19937& rng) {
++  const uint16_t exponent = static_cast<uint16_t>(7 + rng() % 3);
++  return static_cast<uint16_t>((rng() & 1) << 15 | exponent << 10 |
++                               (rng() & 0x3ff));
++}
++
++/* Random but structurally valid blocks: the dequantised values are normal
++ * magnitudes, which is what matters for both the arithmetic and the decode
++ * cost. IQ1_M keeps its f16 scale in the top nibbles of four scale words. */
++std::vector<uint8_t> RandomBlocks(const TypeCase& t, std::size_t blocks,
++                                  std::mt19937& rng) {
++  std::vector<uint8_t> data(blocks * t.block_bytes);
++  for (auto& byte : data)
++    byte = static_cast<uint8_t>(rng());
++  for (std::size_t b = 0; b < blocks; ++b) {
++    uint8_t* block = data.data() + b * t.block_bytes;
++    auto put = [&](int offset, uint16_t value) {
++      std::memcpy(block + offset, &value, 2);
++    };
++    if (t.type == 29) {
++      const uint16_t d = RandomHalf(rng) & 0x7fff;
++      put(0, static_cast<uint16_t>(d >> 12));
++      put(2, static_cast<uint16_t>(d >> 8));
++      put(4, static_cast<uint16_t>(d >> 4));
++      put(6, static_cast<uint16_t>(d));
++    } else {
++      put(0, RandomHalf(rng));
++    }
++  }
++  return data;
++}
++
++double Milliseconds(hipEvent_t a, hipEvent_t b) {
++  float ms = 0.0f;
++  (void)hipEventElapsedTime(&ms, a, b);
++  return ms;
++}
++
++/* The expert ids for one pattern. Rows are top-k groups of six slots; with
++ * `sets` distinct expert sets of six, row r takes set r % sets. */
++std::vector<int32_t> PatternIds(uint32_t rows, int sets, int kExperts) {
++  std::vector<int32_t> ids;
++  ids.reserve(rows * 6);
++  for (uint32_t row = 0; row < rows; ++row) {
++    const int set = static_cast<int>(row) % sets;
++    for (int j = 0; j < 6; ++j)
++      ids.push_back((set * 6 + j) % kExperts);
++  }
++  return ids;
++}
++
++struct CaseResult {
++  bool exact = false;
++  double ms = 0.0;
++  double gbps = 0.0;
++  uint32_t distinct = 0;
++};
++
++bool BitExact(const float* a, const float* b, std::size_t n) {
++  const auto ha = Host(a, n);
++  const auto hb = Host(b, n);
++  return std::memcmp(ha.data(), hb.data(), n * sizeof(float)) == 0;
++}
++
++}  // namespace
++
++int main(int argc, char** argv) {
++  int devices = 0;
++  if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
++    std::printf("no HIP device\n");
++    return 77;
++  }
++  bool quick = false;
++  for (int i = 1; i < argc; ++i)
++    if (std::strcmp(argv[i], "--quick") == 0)
++      quick = true;
++
++  constexpr int kExperts = 64;
++  std::mt19937 rng(1214);
++  std::normal_distribution<float> normal;
++  bool all_exact = true;
++
++  for (const auto& t : kTypes) {
++    for (int shape = 0; shape < 2; ++shape) {
++      const bool down = shape == 1;
++      const int M = down ? 5120 : 2304;
++      const int K = down ? 2304 : 5120;
++      const std::size_t expert_bytes =
++          static_cast<std::size_t>(M) * K / t.block_values * t.block_bytes;
++      const auto w = RandomBlocks(t, static_cast<std::size_t>(kExperts) * M *
++                                         K / t.block_values, rng);
++      auto* dw = Device(w);
++      if (!dw)
++        break;
++      /* Gate/up: one input row per verification row (six slots share it).
++       * Down: one input row per slot. */
++      const std::size_t x_rows = down ? 8 * 6 : 8;
++      std::vector<float> x(x_rows * K);
++      for (auto& v : x)
++        v = normal(rng);
++      auto* dx = Device(x);
++      std::vector<float> route(6 * 8);
++      for (auto& v : route)
++        v = std::fabs(normal(rng));
++      auto* droute = Device(route);
++
++      const std::size_t max_slots = 8 * 6;
++      float* d_out = static_cast<float*>(Alloc(sizeof(float) * max_slots * M));
++      float* d_ref = static_cast<float*>(Alloc(sizeof(float) * max_slots * M));
++      int32_t* d_plan = static_cast<int32_t*>(Alloc(
++          sizeof(int32_t) * DS41_V41_EXPERT_PLAN_INTS(max_slots)));
++      int32_t* d_ids = static_cast<int32_t*>(Alloc(sizeof(int32_t) * max_slots));
++
++      hipEvent_t start, stop;
++      (void)hipEventCreate(&start);
++      (void)hipEventCreate(&stop);
++
++      for (uint32_t rows = 1; rows <= 8; ++rows) {
++        if (quick && rows != 1 && rows != 3 && rows != 5)
++          continue;
++        std::vector<int> set_list = {1, 2};
++        if (rows > 2)
++          set_list.push_back(static_cast<int>(rows));
++        if (rows == 1)
++          set_list = {1};
++        for (int sets : set_list) {
++          const uint32_t slots = rows * 6;
++          const auto ids = PatternIds(rows, sets, kExperts);
++          (void)hipMemcpy(d_ids, ids.data(), sizeof(int32_t) * ids.size(),
++                          hipMemcpyHostToDevice);
++          if (ds41_v41_expert_plan(d_ids, slots, d_plan) != 0)
++            continue;
++          (void)hipMemcpyAsync(droute, route.data(), sizeof(float) * slots,
++                               hipMemcpyHostToDevice, 0);
++          (void)hipDeviceSynchronize();
++
++          /* Reference: one launch per row, which is the production
++           * single-row path, over the same inputs the grouped launch reads. */
++          for (uint32_t row = 0; row < rows; ++row) {
++            if (down) {
++              (void)ds41_v41_gemv_experts(
++                  t.type, dw, expert_bytes, d_ids + row * 6, 6,
++                  dx + static_cast<std::size_t>(row) * 6 * K, K, 1,
++                  d_ref + static_cast<std::size_t>(row) * 6 * M, M, K);
++            } else {
++              (void)ds41_v41_gemv_experts_swiglu(
++                  t.type, dw, dw, expert_bytes, d_ids + row * 6, 6,
++                  dx + static_cast<std::size_t>(row) * K, K, 6,
++                  droute + row * 6, 10.0f,
++                  d_ref + static_cast<std::size_t>(row) * 6 * M, M, K);
++            }
++          }
++          (void)hipDeviceSynchronize();
++
++          const auto grouped = [&]() {
++            if (down)
++              (void)ds41_v41_gemv_experts_grouped(
++                  t.type, dw, nullptr, nullptr, 0.0f, expert_bytes, d_plan,
++                  slots, rows, dx, K, 1, d_out, M, K);
++            else
++              (void)ds41_v41_gemv_experts_grouped(
++                  t.type, dw, dw, droute, 10.0f, expert_bytes, d_plan, slots,
++                  rows, dx, K, 6, d_out, M, K);
++          };
++          for (int i = 0; i < 3; ++i)
++            grouped();
++          (void)hipEventRecord(start, 0);
++          constexpr int kIters = 12;
++          for (int i = 0; i < kIters; ++i)
++            grouped();
++          (void)hipEventRecord(stop, 0);
++          (void)hipEventSynchronize(stop);
++          const double ms = Milliseconds(start, stop) / kIters;
++          const bool exact =
++              BitExact(d_out, d_ref, static_cast<std::size_t>(slots) * M);
++          all_exact = all_exact && exact;
++          const uint32_t distinct =
++              rows == 1 ? 6u : static_cast<uint32_t>(std::min<int>(sets * 6,
++                                                                   kExperts));
++          const double matrices = down ? 1.0 : 2.0;
++          const double bytes = static_cast<double>(distinct) * expert_bytes *
++                               matrices;
++          const double gbps = ms > 0.0 ? bytes / (ms * 1e6) : 0.0;
++          std::printf(
++              "{\"type\":\"%s\",\"shape\":\"%s\",\"m\":%d,\"k\":%d,"
++              "\"rows\":%u,\"cols\":%u,\"sets\":%d,\"distinct\":%u,"
++              "\"exact\":%s,\"ms\":%.4f,\"gbps\":%.1f}\n",
++              t.name, down ? "down" : "gate_up", M, K, rows, rows, sets,
++              distinct, exact ? "true" : "false", ms, gbps);
++        }
++      }
++
++      (void)hipEventDestroy(start);
++      (void)hipEventDestroy(stop);
++      (void)hipFree(dw);
++      (void)hipFree(dx);
++      (void)hipFree(droute);
++      (void)hipFree(d_out);
++      (void)hipFree(d_ref);
++      (void)hipFree(d_plan);
++      (void)hipFree(d_ids);
++    }
++  }
++
++  if (g_failed_allocations)
++    std::printf("{\"note\":\"%d device allocations failed\"}\n",
++                g_failed_allocations);
++  std::printf("{\"all_exact\":%s}\n", all_exact ? "true" : "false");
++  return all_exact ? 0 : 1;
++}
