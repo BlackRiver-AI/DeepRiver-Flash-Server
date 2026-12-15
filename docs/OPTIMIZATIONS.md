@@ -342,3 +342,13 @@ single-slot launch, refusing to time a case that is not exact.
 **Effect.** A genuine kernel-level gain and an end-to-end change inside session
 variance; it is not claimed as a throughput improvement. The report, including
 the variants that lost, is `reports/v03-p7-verification.md`.
+
+### Rejected: sequenced gate/up (libosmos v0.30.0 technique)
+
+libosmos v0.30.0 sequences the gate and up matrices in its expert SwiGLU
+kernel to remove register spills. Applying the same sequencing to
+`expert_group_task_kernel` in this engine made gate/up 13-18% slower at every
+verification width (5 rows / 30 distinct: 1.089 versus 0.945 ms), with all 84
+bit-exact cases still passing. The interleaved body is not spilling, and the
+two independent decodes provide instruction-level parallelism. Reverted; see
+`reports/v03-p7-verification.md` §9.

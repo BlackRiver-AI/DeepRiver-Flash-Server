@@ -164,3 +164,64 @@ ninja -C build/out deepseek41flash_expert_verify_bench_test
 GUFO_DEEPSEEK41_DSPARK_TRACE=1 ./start.sh --yes --wait
 python3 benchmarks/campaign.py --tag p7-task-dispatch --phase decode
 ```
+
+---
+
+## 9. libosmos v0.30.0 evaluation (external, MIT)
+
+`mrsirg97-rgb/libosmos` v0.30.0 (`c71a789`, kernel commit `102b5d2`) targets the
+same gfx1151 part and the same V4.1 Flash architecture. Its headline figures
+(45.8 tok/s greedy coding) come from **osmos-evo-1214-s**, a different
+quantisation, and are not comparable with this checkpoint's numbers.
+
+Three techniques were inspected and two were tested here.
+
+### 9.1 Vectorised IQ1_M decode — already ahead
+
+Their `decode_h<kIQ1_M>` + `decode_hn<N=2,4>` (`kernels/quant_f16.h`) extracts
+the split f16 block scale and the 3-bit sub-scale per **8-value chunk** and
+batches 2-4 chunks per call to amortise it.
+
+Our `Format<29>::Load` lifts the whole 8-byte scale tail into `Raw` once per
+32-value task and `Format<29>::Decode` derives `d`, both sub-scales and the
+four grid indices from it, so the scale work is already amortised 4× better
+than theirs before any vectorisation. Nothing to import here.
+
+### 9.2 Sequenced gate/up to remove spills — refuted
+
+Their DS4 commit replaces an interleaved gate/up body with
+`group_swiglu_kernel`, which sequences the two weight matrices so only one
+decoded block is live. The released note reports "0 spills". Our task-major
+kernel interleaves gate and up and holds both decodes; with `UTask = 9` that
+looked like the same problem.
+
+Measured, it is not. Sequencing gate and up in `expert_group_task_kernel`
+(all 84 harness cases still bit-exact) makes the gate/up path **slower**:
+
+| case | interleaved (current) | sequenced | ratio |
+| --- | ---: | ---: | ---: |
+| 5 rows, 6 distinct | 0.298 ms | 0.351 ms | 0.85× |
+| 5 rows, 12 distinct | 0.448 ms | 0.499 ms | 0.90× |
+| 5 rows, 30 distinct | 0.945 ms | 1.089 ms | 0.87× |
+| 3 rows, 18 distinct | 0.550 ms | 0.669 ms | 0.82× |
+
+The interleaved body is not spilling; the two independent decodes give the
+scheduler instruction-level parallelism that outweighs the extra live
+registers. Reverted; no patch.
+
+### 9.3 Width specialisation and group scheduling — already present
+
+Their `gate_up_multi_32_kernel` (MAX_NT 4/8/16, `by_count` dispatch) and
+`GroupPlan::kGemm`/`kGemmMid` map onto what our kernels already do:
+`dispatch_group_widths` specialises compile-time columns at 2/4/6/8 and selects
+lane/task per type and width, and the plan already groups slots by expert with
+per-group blocks. Their extra 16-wide variants target prompt-size token counts,
+not the 2-6 row verification window this issue is about.
+
+### 9.4 Adopted from their methodology
+
+`tools/bench/q8_verify_bench.hip` measures verification with expert-sharing
+patterns rather than random routing only. Our harness already carried the three
+patterns (shared, partial, disjoint); the libosmos methodology prompted the
+distinct-expert count to be reported per case and compared against the
+production per-layer time, which is what refuted §3's premise.
