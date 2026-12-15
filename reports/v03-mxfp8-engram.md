@@ -139,7 +139,13 @@ the expert reads amortise.
 | MXFP8 | 1,762 | 2 | 2,975 | 592 / 591 / 502 |
 | MXFP8 | 7,012 | 5 | 8,071 | 869 / 868 / 831 |
 
-Cold prefill is therefore **500-870 tok/s**, not 10,000, and the two tables are
+**Caveat, added after the fact.** Those figures are for prompts whose expert set
+was already resident. A long prompt that the expert cache has not seen is I/O
+bound: a 1,485-token prompt measured **49 s** to first token, and the same prompt
+repeated measured 0.7 s. See `docs/KNOWN_ISSUES.md` DR-16. Both regimes are real;
+only the cached one is a throughput figure.
+
+Cold prefill on resident experts is therefore **500-870 tok/s**, not 10,000, and the two tables are
 **within 1-3% of each other at both sizes** - not a 2x difference. That is what
 one expects: prefill is dominated by routed expert weights, and the Engram rows
 it adds are 7 KB (IQ4_NL) or 12.7 KB (MXFP8) per token against gigabytes of

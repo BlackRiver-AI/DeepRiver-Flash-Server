@@ -24,7 +24,8 @@ a workflow or a number; **low** = cosmetic or bounded.
 | DR-12 | A second GPU workload collapses the expert cache | medium | open, gated by preflight |
 | DR-13 | A wide-batch attention path would skip the adapter's attention delta | low | **fixed**, guarded by `lora_wants_attn` |
 | DR-14 | Adapter and MXFP8 validation covers a fixed task battery, not a corpus | medium | open, measured |
-| DR-15 | Decode throughput varies by about +-3 t/s run to run and tracks draft acceptance | low | open, measured |
+| DR-15 | Decode throughput varies with cache warmth and draft acceptance | high | open, measured |
+| DR-16 | Prefill of a long new prompt is SSD-bound at about 15 MiB of expert reads per token | high | open, measured |
 
 ---
 
@@ -318,3 +319,27 @@ table or the adapter.
 **Consequence.** Single-request decode figures are not comparable. Report
 medians with ranges, as `docs/BENCHMARKS.md` now does, and do not read a 2 t/s
 difference between two runs as an effect.
+
+## DR-16 — A long new prompt is I/O bound, not compute bound
+
+**Symptom.** A 1,485-token prompt that the expert cache has not seen took **49 s** to
+its first token while the engine's own `prefill_ms` reported 4.2 s: the rest was
+time spent waiting for expert reads. The same prompt sent again was answered in
+0.7 s with `cached_tokens = 1485`.
+
+**Cause.** Prefill reads the routed experts each new token needs, and this build
+reads about **15 MiB per token** (99.3% route hits, 24 routes and 9.6 reads per
+token). A 1.5k-token prompt therefore pulls roughly 22 GB through the SSD. Short
+prompts do not show it: a 15-26 token prompt returns its first token in 0.5-0.8 s,
+which is why a footer can read "7 tok/s prefill" for seven new tokens.
+
+**Consequence.** Earlier figures of 584-869 tok/s prefill in these reports were
+measured on prompts whose expert set was already resident; they describe the
+cached regime, not a cold long prompt. Both numbers are real, and quoting only
+the first was misleading. Treat first-token latency as a function of prompt
+length and cache residency, not as a single throughput figure.
+
+**Next.** The lever is the read volume per token: fewer bytes per expert
+(cheaper quantisation of the routed experts is excluded by policy), better reuse
+across tokens in a batch, or prefetch that actually overlaps the reads. Nothing in
+this release changes it.
