@@ -1235,8 +1235,8 @@ e3d710c35b066ba27050ec976fc026c231fa480986f180a89f7038b0a28bc05a  ./src/models/d
 566eac5ad2ecb6fda768a67e95aa6f3b45aa93171cf6748ec1eff8f2df7f68e0  ./src/models/deepseek41flash/kernels/rocm/ds41_gemv_tasks.hpp
 ff99494ce10671d0f6fad67416fa327785701a4e4437f88ab3856aa3af97c6c7  ./src/models/deepseek41flash/kernels/rocm/ds41_lora.h
 c0a0091e42e82bcfe5e3adb405654001cbfe0b159a15465f48c49ae0f5a88766  ./src/models/deepseek41flash/kernels/rocm/ds41_lora.hip.cpp
-466dc9f035b0f2038fa0cc7311717867f41255f22de8f6949a30e7030ba1cd8b  ./src/models/deepseek41flash/kernels/rocm/ds41_routed_f16.hip.cpp
-d7b475374a00d416ddffbfeb1e8d2f97f6450a31ee811c6235f49279f0bce0fb  ./src/models/deepseek41flash/kernels/rocm/ds41_v41.h
+a845c830c8a646c63b7a8d3634591c4b499a84cf83c7ceba00061e221af01d93  ./src/models/deepseek41flash/kernels/rocm/ds41_routed_f16.hip.cpp
+c9748eeab26ebc14b223f4c90996220b3d49b2270e319e7629917ffbf8c669fc  ./src/models/deepseek41flash/kernels/rocm/ds41_v41.h
 420bda19b5a1c8e32165246c2f466b1827f5157137796ea13107290ab3d7539a  ./src/models/deepseek41flash/kernels/rocm/ds41_v41.hip.cpp
 c06eee699cc0d612fc60ca28f3d49f0d8a216b541750a0551f9b044b49e494be  ./src/models/deepseek41flash/kernels/rocm/mmq/common.hip.hpp
 aad0ee732b981a4906f3830c731e5f3322f8ac820745c405bd8658a19fb59e18  ./src/models/deepseek41flash/kernels/rocm/mmq/ds41_ggml_stubs.h
@@ -1265,7 +1265,7 @@ dfc3d39e9817a0c8a34e13dd170bbc67ec7b95eff2b14f3636ed1146719e9895  ./src/models/d
 6fd2cf2ed6ad81e5d4e768878673214b78f4910095ccb6733f3d4093210abba1  ./src/models/deepseek41flash/prompt_lookup.hpp
 e4d015bed1560934d96840f49df979b926fa84f42afe117a16a5b05b4a479e50  ./src/models/deepseek41flash/provider.cpp
 63ce23222cf7ea80c13e12d56081b594e1d9cd41d90f5b2288b9a8ed5032f224  ./src/models/deepseek41flash/provider_options.hpp
-994d343a3f4901332e12f005ff7235344e03143d2a6e25b097e4c7c89004ce38  ./src/models/deepseek41flash/runner.cpp
+91f21491e461eda8f0ee9c6b822bb23cfcc62c92408bc1d0d02ba75c3d387971  ./src/models/deepseek41flash/runner.cpp
 0bd8f0f6a17cbb28fcfa9625fa2432567dc5525c0e0ea501110949b36fda42ec  ./src/models/deepseek41flash/runner.hpp
 ea1ad56f61f988604e3fadedef33c96b939329e14b5eac8b29bdbf1c32eb4a86  ./src/models/deepseek41flash/runtime/expert_rank.inc
 4dc150ead8bcfe4678f9ba39a8667f902deb165e155a81aa041b9af30837c04a  ./src/models/deepseek41flash/runtime/expert_store.cpp
@@ -1274,7 +1274,7 @@ a9c21efaf51e8586c6eba17dcd86dfb8cef3407ac7c59684f0d98ab810145081  ./src/models/d
 1f9250dadfa6af5f72fc0f2e6ac3af119656c41d537ce88fba144cd8a3f22fac  ./src/models/deepseek41flash/runtime/lora_adapter.h
 9b42595b5410be22a8d9bd7eb8101306852b3595adbb70a1509380ebdbc56b7d  ./src/models/deepseek41flash/runtime/lora_runtime.cpp
 ee92b9ddd01c2a4eba377afd7009212e113abe1b8a93fc2b637672680d9c24c7  ./src/models/deepseek41flash/runtime/lora_runtime.h
-a65c1d59363de2cdfa781b181f28c06a0f376a3efe91fe4f7668abaceb94e749  ./src/models/deepseek41flash/runtime/model_data.cpp
+4ee2a41a12b19dd06fb933af5d0ec50617dad4689ccfc9cf8ee20500b063d06f  ./src/models/deepseek41flash/runtime/model_data.cpp
 f57a8793f99d8d8ed9fe97f045f9a4249ad21ed15fe0afad644ec2a236b27444  ./src/models/deepseek41flash/runtime/model_data_internal.h
 9d1d7a7d6be858bca3b22014568bffe7d500cde993441f23c931bac06dd3a9ba  ./src/models/deepseek41flash/runtime/model.h
 4afd4a934ae6c3a4ca52949ffbd058aaae39977aada9b01a73e8b10e6e5fdc93  ./src/models/deepseek41flash/runtime/native_internal.h
@@ -1283,7 +1283,7 @@ d523a46ced99bda8a41f17077b13afeb893bb541de7699eb6a7330cabe1fa9d2  ./src/models/d
 0186bdeda9ad617b85bac889a9971be43e89ee587ba956ed5dd6f01c02f20cb5  ./src/models/deepseek41flash/runtime/shard_layout.h
 3d2db4a3dadbc11791dd8c468d32ffd4fe36791cb599591ad9919aab7df862a3  ./src/models/deepseek41flash/runtime/tensor_types.h
 25c33493f5399426d27dd7561abb66c9ee50ad6f7ce9ed8a6ea6ce36ec02986c  ./src/models/deepseek41flash/runtime/tokenizer.cpp
-a6e598e229ad0b702ce05c48bd0264a624600efc5e8a9392f16268a24fb46932  ./src/models/deepseek41flash/runtime/v41_decode.cpp
+7143c5d6bd5eed64ec6631485eeab3f6e95a099f23dd60a8f89b35d293ab2ea8  ./src/models/deepseek41flash/runtime/v41_decode.cpp
 52dc8745797c62623e1228135f52bb60b312b67e6d5cf67adb143a8caa13483d  ./src/models/deepseek41flash/runtime/v41_dspark.cpp
 a5377491b7d1e90d38a8f70f328bdc01fdc35aebe46aa2ee7034ba2bbde86972  ./src/models/deepseek41flash/runtime/v41_dspark.h
 330b034ab669c9cd8f5a5a583f64e73d1d4da3d3f745f7bd21b1d18ff517ef1f  ./src/models/deepseek41flash/runtime/v41_session.cpp
@@ -1301,7 +1301,7 @@ e12dabba006fe03f7c482cd5d54dc4207f567da31612d8bdb395a1adb1543858  ./src/models/d
 098aa4e47576630fe4410d16ba323bb60d07f6942d9284ab5194e7c6cee1dcf0  ./src/models/deepseek41flash/tests/lora_apply_test.cpp
 c1cb4b18a2b0f6cc6ea855a1540850f3bc3ddd4f3330f08e24bc3ee1370729e3  ./src/models/deepseek41flash/tests/lora_runtime_test.cpp
 ba3d80951a5d345fe0e3963e16bc49e446ab81b8308970aff48658b8551a7378  ./src/models/deepseek41flash/tests/mmq_typed_test.cpp
-3f891892b6a106853fcf6e1d61542f4b2cf0e5e85f7e273052b0cc36a40b3862  ./src/models/deepseek41flash/tests/shard_layout_test.cpp
+ecf2fa5601f4f9f79fcc238761a697821dd91afeefe383350c8f20ada7391b67  ./src/models/deepseek41flash/tests/shard_layout_test.cpp
 ec5a4db2a62e98ceb6607940c590734d8db54f92367177bf84d18754aa6bbf23  ./src/models/deepseek41flash/tests/text_contract_test.cpp
 867d7d0753ceaf4702767b0f45c4d8983e85e46b1c9b3f8e064542af77cfcddc  ./src/models/deepseek41flash/tests/tokenizer_test.cpp
 1370e1839ef9e661563d85a0afc01e4eb4b1f51428895d1c2cc32f5410e23bf5  ./src/models/deepseek41flash/tests/vision_prompt_test.cpp

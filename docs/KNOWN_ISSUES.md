@@ -22,6 +22,8 @@ a workflow or a number; **low** = cosmetic or bounded.
 | DR-10 | The wide prefill rows hold about 1.37 GiB (1,468,071,936 B) for up to 30 minutes | low | open, by design |
 | DR-11 | No thermal or power data | low | open, not measured |
 | DR-12 | A second GPU workload collapses the expert cache | medium | open, gated by preflight |
+| DR-13 | A wide-batch attention path would skip the adapter's attention delta | low | open, not reachable on this checkpoint |
+| DR-14 | LoRA and MXFP8 are validated on six and six prompts respectively, not on a benchmark suite | medium | open, measured |
 
 ---
 
@@ -275,3 +277,32 @@ launcher never stops or reconfigures the other process.
 | `expert cache total` only appears at shutdown | The summary is written when the store closes; `/metrics` has no live family for it |
 | Load prints `expert seed …` before `load_completed` | The seed runs before the loader finishes; it is part of load time |
 | `stop.sh` refuses to kill a pid | The identity check failed; the printed command line belongs to another process |
+
+---
+
+## DR-13 — A wide-batch attention path would skip the adapter's attention delta
+
+**Property.** When the attention output projections have an FP16 type and the
+batch is wider than `decode_rows`, the decoder takes the FP16 output branch,
+which calls the FP16 kernel for `attn_output_b` and does not call the dense
+adapter helper. The attention delta is applied in decode and not in prefill.
+
+**Reachability.** Not on this checkpoint. `blk.*.attn_output_a` and
+`attn_output_b` are Q5_K (GGUF type 13, shard 4 of 7), so
+`attention_oa_half()` is false for every batch and the branch is never taken.
+It is listed because a future backbone with FP16 attention output projections
+would hit it silently, and because the fix needs a float scratch buffer of
+`tokens x kDim` that does not exist yet.
+
+## DR-14 — Adapter and MXFP8 validation coverage
+
+**Property.** Native-adapter inference is validated on six prompts (coding,
+reasoning, prose, calculus, structured output, constrained instruction) with
+byte-identical speculative and serial output across three processes, and the
+MXFP8 Engram table on the same six. Neither has been run through the benchmark
+corpus or a scored quality comparison.
+
+**Consequence.** The features are usable and the arithmetic is verified, but
+"validated" here means "no divergence on a small fixed suite", not "qualified on
+a representative workload". `reports/v03-lora-status.md` and
+`reports/v03-mxfp8-engram.md` state exactly which prompts were used.

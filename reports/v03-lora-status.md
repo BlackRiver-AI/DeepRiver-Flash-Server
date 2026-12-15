@@ -310,10 +310,67 @@ against its reference for every shape tested. What is unresolved is why the same
 slot receives a different contribution when the verification pass evaluates
 several rows per forward than when serial decode evaluates one.
 
-### Consequence
+### Root cause and fix (patch 0015)
 
-Speculative adapter execution stays refused (see the guard below). The
-non-speculative path is validated and is what the adapter profile uses.
+The routed site is the only one whose slot count is `tokens x 6` and whose input
+rows come from a kernel the batch shape selects. For this checkpoint every
+expert projection is IQ1_M (`ffn_gate_exps`, `ffn_up_exps`, `ffn_down_exps`, all
+GGUF type 29), so a batch wider than `decode_rows` takes the FP16 routed path:
+`ds41_v41_routed_f16` reads and writes FP16 rows, the SwiGLU output goes to
+`mid16`, and **`mid6` is never written**.
+
+The adapter call read `mid6`:
+
+```c
+lora_experts(d, il, d->route_ids, n * DS41_N_EXPERT_USED, d->mid6, d->down6)
+```
+
+So during every prefill wider than 16 tokens the routed contribution was
+computed from device memory that nothing had written. Two consequences, both
+observed:
+
+1. the contribution was arbitrary, so the same prompt produced different text
+   in different processes and the same text within one; and
+2. because speculative and serial decoding ran in different processes, their
+   prompts were prefilled with different garbage, which is what made
+   speculative and serial output disagree on prose, calculus and the
+   constrained list while agreeing on the prompts whose continuation was not
+   sensitive to it.
+
+The fix widens the FP16 rows the down projection actually read into `mid6`
+before the adapter runs, and only when a routed contribution is pending:
+
+```c
+if (f16_down && lora_wants_experts(d, il) &&
+    ds41_v41_from_half(mid16, d->mid6, (uint64_t)rows * DS41_N_FF_EXP))
+  return false;
+```
+
+`ds41_v41_from_half` is the exact inverse of the existing `ds41_v41_to_half`, so
+the adapter sees the values the projection consumed, not a second float
+computation of them. No adapter configured means no widening pass.
+
+### Evidence after the fix
+
+Same setup, disk and RAM prompt tiers disabled, six prompts:
+
+| check | result |
+| --- | --- |
+| three separate speculative processes | byte-identical to each other |
+| speculative vs serial | byte-identical on all six |
+| serial, repeated in one process | byte-identical |
+| adapter vs no adapter | differs on four of six (the adapter is applied) |
+
+The DSpark-plus-adapter combination is therefore enabled by default now, and
+`DS41_LORA_REQUIRE_SERIAL=1` refuses it for an operator who wants the serial
+path regardless. The earlier refusal, and its `DS41_LORA_ALLOW_SPECULATIVE`
+opt-in, are gone: the opt-in existed to reproduce a bug that no longer exists.
+
+A latent limitation remains: if a future backbone gave the attention output
+projections an FP16 type, the wide-batch path would take its FP16 branch and
+skip the attention delta, because that branch does not call the dense helper.
+This checkpoint's `attn_output_a`/`_b` are Q5_K, so the path is never taken, and
+the item is recorded in `docs/KNOWN_ISSUES.md` rather than fixed blind.
 
 ## 3. What remains before execution
 
