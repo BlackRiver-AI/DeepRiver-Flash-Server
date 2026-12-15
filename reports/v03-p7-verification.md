@@ -408,6 +408,14 @@ Three facts, all of which were previously inferred rather than measured:
 1. **Every slot is a distinct expert** (100.0%). Cross-row expert reuse is not
    merely rare, it does not occur in this workload. That closes the question
    Phase I opened.
+
+   *Scope of that figure, precisely.* Numerator: `slots` minus the number of
+   slots whose plan entry is `kSkipSlot`, i.e. slots that joined a group with
+   two or more members. Denominator: `slots`, summed over every grouped
+   dispatch. Measured over 13,258 grouped GEMM calls issued by **four decode
+   requests in one session** on this checkpoint. It does not cover the
+   ungrouped single-token path (`w.n == 1`), prompt prefill, or other
+   workloads, and four requests are not a general sampling of traffic.
 2. **The checkpoint is not uniform IQ1_M.** Routed experts run through
    IQ1_M (55% of grouped calls), IQ2_XXS (31%) and IQ2_XS (15%). The harness
    tested only the first two; IQ2_XS is now included.
@@ -424,11 +432,24 @@ With IQ2_XS added, 126 cases, zero mismatches:
 | gate/up (G weights/s) | 775.4 | 757.3 | 733.4 |
 | down (G weights/s) | 530.4 | 608.4 | 555.4 |
 
-All three types land within 6% of each other on gate/up, and all three are
-12-15% slower on down. The down deficit is therefore a **shape and scheduling
-effect** (M=5120, K=2304, one input row per slot, nine reduction blocks), not a
-dequantisation effect. That retires the last of the quantization hypotheses for
-this gap.
+The three types land within 6% of each other on gate/up. The down deficit,
+measured against each type's own gate/up figure, is:
+
+| type | gate/up | down | deficit |
+| --- | ---: | ---: | ---: |
+| IQ1_M | 775.4 | 530.4 | **31.6%** |
+| IQ2_XXS | 757.3 | 608.4 | **19.7%** |
+| IQ2_XS | 733.4 | 555.4 | **24.3%** |
+
+**Correction.** An earlier revision of this section said "12-15%". That
+compared down against *another type's* down figure; the deficit that matters is
+against the same type's gate/up, and it is 20-32%, not 12-15%.
+
+The deficit is common to all three types, which supports a shape-dependent
+cause (M=5120, K=2304, one input row per slot, nine reduction blocks), but its
+magnitude varies by 12 percentage points between types, so a
+quantization-dependent interaction is **not excluded**. Both facts stand: the
+shape dominates, and the decoder contributes to how much.
 
 ## 21. Where this leaves the campaign
 

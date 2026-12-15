@@ -129,9 +129,9 @@ The first V0.3 measurement campaign re-scoped the roadmap; the evidence is in
   over four decodes, **100.0% distinct-expert share** (no cross-row reuse at
   all), widths 2-6 all present (4 most common), and experts routed through
   **three** types: IQ1_M 55%, IQ2_XXS 31%, IQ2_XS 15%.
-- Harness extended to IQ2_XS: 126 cases, 0 mismatches. Down is 12-15% behind
-  gate/up for **every** type, so that deficit is a shape effect, not
-  dequantisation (§20).
+- Harness extended to IQ2_XS: 126 cases, 0 mismatches. Down is behind gate/up
+  for every type — 31.6% (IQ1_M), 19.7% (IQ2_XXS), 24.3% (IQ2_XS) — so the
+  shape dominates but a quantization interaction is not excluded (§20).
 - Report: `reports/v03-p7-verification.md`.
 
 ## Confirmed working
