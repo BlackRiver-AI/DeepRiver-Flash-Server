@@ -1,0 +1,269 @@
+# Known issues and limitations
+
+Every item here is a real property of this build, measured or directly
+observed. Nothing in this list is a placeholder, and nothing is listed as fixed
+unless it was. "Tracking" is the local identifier used across this doc set; it
+is not a bug number in an external tracker.
+
+Severity: **high** = changes what the server is usable for; **medium** = affects
+a workflow or a number; **low** = cosmetic or bounded.
+
+| ID | Issue | Severity | Status |
+| --- | --- | --- | --- |
+| DR-01 | Expert cache does not settle immediately after a long prefill | high | open, measured |
+| DR-02 | Sampled decoding under speculation is not proven distributionally equivalent | high | open, by design |
+| DR-03 | Vision verified on one synthetic image only | medium | open, measured |
+| DR-04 | One session; no batching | high | open, by design |
+| DR-05 | Disk prompt cache writes about 12 MB per short request | low | open, measured |
+| DR-06 | Host RAM headroom is only about 3–5 GiB | medium | open, measured |
+| DR-07 | DSpark is useless, and can be slower, on low-acceptance prose | medium | open, measured |
+| DR-08 | 1M context retrieval is not validated beyond 32K | high | open, not measured |
+| DR-09 | First load takes 92–102 s and is SSD-bound | low | open, measured |
+| DR-10 | The wide prefill rows hold about 1.37 GiB (1,468,071,936 B) for up to 30 minutes | low | open, by design |
+| DR-11 | No thermal or power data | low | open, not measured |
+| DR-12 | A second GPU workload collapses the expert cache | medium | open, gated by preflight |
+
+---
+
+## DR-01 — Expert cache does not settle immediately after a long prefill
+
+**Symptom.** After a 32K-token prefill, the next several requests decode at
+about 15–16 tok/s instead of the warm figures (19.75 tok/s without DSpark;
+34.06 code / 31.65 reasoning with DSpark). Throughput recovers as the cache
+repopulates.
+
+**Impact.** The first agent turn after a large context load feels slow. A
+benchmark that starts measuring immediately after a long prefill reports a
+number 2x below the steady state, and a naive comparison between two runs can
+be off by more than the effect being tested.
+
+**Why.** The expert cache holds 89.3 GiB (95,907,853,231 B) of a 123.00 GiB
+routed-expert set. A 32K prefill routes across enough experts that the working
+set is displaced; the class-LRU policy needs several requests to re-establish
+residency. During warm decode the log reports 99.2–99.9% route hits,
+1.45–6.35 MiB SSD read per token, 25–46% of reads prefetched, and 1.0–19.6 ms
+host wait per token. Those are the settled numbers, not the post-prefill ones.
+
+**Workaround.** Discard the first request after a long prefill, or run 2
+warm-up requests before measuring. This is what `benchmarks/campaign.py` does
+(`--warmup 2`). For interactive use, accept the slow first turn; nothing is
+misconfigured.
+
+**Tracking.** DR-01. A per-request residency reset (re-seeding after a large
+prefill) would change eviction policy and needs its own measurement; it is not
+implemented.
+
+---
+
+## DR-02 — Sampled decoding under speculation is not proven distributionally equivalent
+
+**Symptom.** With `temperature > 0`, the same prompt and seed produce different
+text with DSpark enabled and disabled. Coherence looks normal in both.
+
+**Impact.** There is no evidence that the sampled distribution under
+speculation matches the non-speculative distribution. Greedy output is
+byte-identical (that is measured and recorded), but greedy is not sampling.
+
+**Workaround.** For any result that must be reproducible, use `temperature: 0`.
+For sampled use, treat the output as sampled from an unverified sampler.
+
+**Status.** Open by design. The RNG streams differ between the two paths, so a
+difference is expected and is not itself evidence of a defect; equally, no test
+was run that could detect one. Do not describe sampled speculation in this
+project as exact or equivalent. A real test needs many seeds plus a divergence
+metric, or logit-level comparison.
+
+**Tracking.** DR-02.
+
+---
+
+## DR-03 — Vision verified on one synthetic image only
+
+**Symptom.** The image path accepts a base64 data URL, expands the placeholder
+span, uploads the tower on first use (patch 0006) and returns HTTP 200. It was
+exercised with one synthetic 64x64 image.
+
+**Impact.** Image understanding quality is unknown. No photograph, no OCR, no
+chart, no multi-image request, no comparison against another engine was run.
+
+**Workaround.** None needed to use the feature; treat the output as unvalidated.
+Set `VISION_ENABLED=0` if you only need text, which also returns 927 MiB
+(1.41 GiB with scratch) to the expert cache.
+
+**Tracking.** DR-03.
+
+---
+
+## DR-04 — One session; no batching
+
+**Symptom.** `--sessions 1`. A second request waits until the first finishes.
+`/metrics` shows `llamacpp:requests_deferred` climb; `/slots` shows one slot.
+
+**Impact.** No concurrent users, no parallel agent subagents, no request
+interleaving. The engine supports batched multi-token decode internally
+(`batched_multi_token_decode_max_width = 8`) but that is draft verification, not
+multi-client batching.
+
+**Workaround.** Serialise clients through a queue in front of the server. Do not
+raise `--sessions` without re-running the memory planner: KV is charged per
+session, and a second 1M session costs another 1.14 GiB plus its own state.
+
+**Tracking.** DR-04.
+
+---
+
+## DR-05 — Disk prompt cache writes about 12 MB per short request
+
+**Symptom.** Each short request queues roughly 12 MB of prompt-cache writes
+(the server log records `cache_disk_queued_bytes`, e.g. 12236404 on a 471-token
+request).
+
+**Impact.** A few thousand short requests write tens of GiB. On a shared drive
+this competes with expert streaming, which is the throughput-critical path.
+
+**Workaround.** The retained budget is capped at 32 GiB (`CACHE_DISK_BYTES`).
+Set `CACHE_DISK=` (empty) in `config/deepriver.env` to disable persistence
+entirely; sessions then only restore from RAM. There is no "write on idle only"
+switch.
+
+**Tracking.** DR-05.
+
+---
+
+## DR-06 — Host RAM headroom is only about 3–5 GiB
+
+**Symptom.** After load: RSS 96,678 MiB and `MemAvailable` 4,872 MiB. Log lines
+during operation record `host_available_mib` around 4,500–5,100.
+
+**Impact.** The desktop, a browser or a build can push the machine into
+reclaim, which slows prefill and can make the wide-prefill acquire fail (the
+session then falls back to the narrow batch). It is not a crash, but a
+different performance regime.
+
+**Why.** The `maximum` profile deliberately leaves 4 GiB of host headroom and
+2 GiB of GTT reserve, and the expert cache takes the rest. That is the design,
+not an oversight.
+
+**Workaround.** `MEMORY_PROFILE=performance` (6 GiB headroom, 85 GiB cap),
+`balanced` (8 GiB, 64 GiB) or `safe` (16 GiB or 12% of RAM, 32 GiB). All are
+one config line, and none changes the model. Close other heavy processes before
+a long prefill.
+
+**Tracking.** DR-06.
+
+---
+
+## DR-07 — DSpark is useless, and can be slower, on low-acceptance prose
+
+**Symptom.** Prose acceptance is 44–61%, against 89–96% for code and 79–87% for
+reasoning. Warm prose decode with DSpark is 21.62 tok/s versus 19.69 without —
+a small gain. The cold prose first request was *slower* with DSpark: 15.26
+tok/s against 19.43 without.
+
+**Impact.** On prose-heavy work the drafter spends target cycles verifying
+drafts that are rejected. On a cold cache the overhead is not recovered.
+
+**Workaround.** Disable DSpark (`DSPARK_ENABLED=0`) for prose-only workloads;
+it also returns 7.92 GiB of drafter weights to the expert cache. Keep it on for
+code and reasoning.
+
+**Tracking.** DR-07. There is no adaptive "draft only when acceptance looks
+good" switch; per-request acceptance is reported in `usage.draft_tokens` and
+`usage.draft_tokens_accepted`, but nothing consumes it automatically.
+
+---
+
+## DR-08 — 1M context retrieval is not validated beyond 32K
+
+**Symptom.** The server starts with `--context 1048576`, `/props` reports
+`n_ctx` 1048576, and the KV accounting is 1.14 GiB. The largest prompt actually
+prefilled is 32,596 tokens.
+
+**Impact.** Long-context quality is unknown. Allocating the KV does not prove
+the indexer selects the right blocks at 128K, 256K, 512K or 1M, and the
+compressed-KV + indexer design has failure modes that only appear with distance.
+
+**Workaround.** Keep prompts within the validated range when correctness
+matters. If you rely on 1M, measure your own retrieval task first.
+
+**Tracking.** DR-08. This is the item most likely to be overclaimed in
+third-party descriptions of the project; do not repeat the claim.
+
+---
+
+## DR-09 — First load takes 92–102 s and is SSD-bound
+
+**Symptom.** `load_completed` elapsed 91,687 ms and 101,981 ms in two runs.
+The seed phase alone is 79.51 s (61.64 s mapping, 17.87 s reading 88.96 GiB).
+
+**Impact.** A restart costs over a minute before `/ready`. `start.sh --wait`
+waits up to `LOAD_TIMEOUT` (900 s); a client that assumes fast startup will time
+out.
+
+**Workaround.** Use `--wait`, or poll `/ready`. Keep the model files on NVMe;
+on a slower device the seed grows proportionally.
+
+**Tracking.** DR-09.
+
+---
+
+## DR-10 — The wide prefill rows hold about 1.37 GiB (1,468,071,936 B) for up to 30 minutes
+
+**Symptom.** After the first long prompt, a GPU mapping of about
+1.37 GiB (`wide_bytes=1468071936`) stays resident. It is released after
+`kWidePrefillRetention` (30 minutes) idle, or when a later acquire needs the
+memory.
+
+**Impact.** A session that did one long prompt and then only short ones holds
+memory the expert cache could use. This is the deliberate trade in patch 0003:
+avoiding a multi-second remap per long turn.
+
+**Workaround.** None exposed. Restarting releases it. This is a lifetime
+choice, not a leak.
+
+**Tracking.** DR-10.
+
+---
+
+## DR-11 — No thermal or power data
+
+**Symptom.** No temperature, package power or clock measurement exists for this
+machine in this repository.
+
+**Impact.** Sustained-load throttling is unquantified. A 10-minute prefill loop
+may behave differently from a 30-second benchmark, and no run here went long
+enough to find out.
+
+**Workaround.** None. Treat all published figures as short-run figures.
+
+**Tracking.** DR-11.
+
+---
+
+## DR-12 — A second GPU workload collapses the expert cache
+
+**Symptom.** With ComfyUI resident, the preflight computes a much smaller cache
+and, without `--allow-coexist`, refuses to start (exit 6). With coexistence
+forced, the resolved cache can fall to a few GiB and decode drops toward
+SSD-bound rates.
+
+**Impact.** The machine is effectively single-workload at the `maximum`
+profile.
+
+**Workaround.** Stop the other workload yourself, or start with
+`--allow-coexist` and a smaller profile and accept the throughput loss. The
+launcher never stops or reconfigures the other process.
+
+**Tracking.** DR-12.
+
+---
+
+## Not issues, but often mistaken for them
+
+| Observation | Explanation |
+| --- | --- |
+| `usage.draft_tokens` is 0 | DSpark is off, or the prompt is too short to draft |
+| Disk cache is not reused after a config change | Intentional: incompatible state is invalidated, not restored |
+| `expert cache total` only appears at shutdown | The summary is written when the store closes; `/metrics` has no live family for it |
+| Load prints `expert seed …` before `load_completed` | The seed runs before the loader finishes; it is part of load time |
+| `stop.sh` refuses to kill a pid | The identity check failed; the printed command line belongs to another process |

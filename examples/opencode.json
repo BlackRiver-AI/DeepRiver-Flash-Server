@@ -1,18 +1,30 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "provider": {
+  "model": "deepriver/blackriver-deepriver-flash-1214",
+  "providers": {
     "deepriver": {
-      "npm": "@ai-sdk/openai-compatible",
       "name": "BlackRiver DeepRiver Flash 1214",
-      "options": {
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
         "baseURL": "http://127.0.0.1:8091/v1"
       },
       "models": {
         "blackriver-deepriver-flash-1214": {
           "name": "DeepSeek V4.1 Flash 1214 (local, gfx1151)",
-          "tool_call": true,
-          "reasoning": true,
-          "attachment": true,
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"],
+            "reasoning": {
+              "supported": true
+            }
+          },
+          "compatibility": {
+            "reasoningField": "reasoning_content",
+            "requireReasoning": true,
+            "maxTokensField": "max_tokens",
+            "streamUsage": true
+          },
           "limit": {
             "context": 1048576,
             "output": 32768

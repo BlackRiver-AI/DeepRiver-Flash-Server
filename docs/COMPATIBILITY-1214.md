@@ -11,7 +11,10 @@ shape.** The only structural difference that broke the loader was the Engram
 shard position, which is now discovered from tensor names.
 
 Nothing here is evidence of inference correctness. That requires the runtime
-validation in [VALIDATION.md](VALIDATION.md).
+validation in [VALIDATION.md](VALIDATION.md), which has since been performed for
+load, decode, prefill, greedy equality, prompt cache and tool calling, and only
+partially for long-context retrieval, sampled decoding and vision. The status of
+each item is stated in section 8 below.
 
 ---
 
@@ -186,8 +189,12 @@ The table's shard header (`split.no = 2`) is consistent with its filename
 declarative; the runtime implements the corresponding three-stage,
 anchor-conditioned algorithm. They are not a different architecture.
 
-Size: 7.92 GiB of tensors, MXFP4 experts, BF16 dense. DSpark stays **disabled by
-default** (`DSPARK_ENABLED=0`) until acceptance and correctness are measured.
+Size: 7.92 GiB of tensors, MXFP4 experts, BF16 dense. DSpark is **enabled by
+default** in `config/deepriver.env` (`DSPARK_ENABLED=1`) since acceptance and
+greedy correctness were measured: 89–96% on code, 79–87% on reasoning, 44–61%
+on prose, with greedy output byte-identical to the same binary with speculation
+disabled. `config/deepriver.validation.env` keeps it off for the conservative
+first run.
 
 ---
 
@@ -213,8 +220,9 @@ default** (`DSPARK_ENABLED=0`) until acceptance and correctness are measured.
 | `v.patch_embd.weight` | `[14,14,3,1024]` F32 | same | ok |
 
 `clip.vision.image_size = 672` is informational (training resolution); the
-runtime caps an image at 1024 language-model tokens. 927 MiB, uploaded only when
-vision is enabled.
+runtime caps an image at 1024 language-model tokens. 927 MiB, uploaded lazily on
+the first image request (patch 0006), so a text-only session never pays for it.
+`VISION_ENABLED=1` is the default in `config/deepriver.env`.
 
 ---
 
@@ -256,22 +264,35 @@ at 1M. The 128-row sliding window ring is per decoder, not per token.
 
 ## 8. What is still a risk
 
+The static analysis below was written before the model was loaded. Each item now
+carries its runtime status; the evidence is in
+[VALIDATION.md](VALIDATION.md).
+
 1. **Runtime only.** Metadata and tensor shapes are necessary, not sufficient.
-   Numerical behaviour (dequant kernels for this exact mix, Engram hashing,
-   indexer top-k) is unproven until Phase B.
+   **Status:** resolved for load, decode, prefill and greedy equality. The
+   checkpoint loads, generates coherent text, and greedy output is
+   byte-identical with and without DSpark.
 2. **DSpark acceptance.** The drafter's architecture matches, but its
-   acceptance rate and the exact target-verification behaviour on 1214 are
-   unmeasured. It is off by default.
-3. **Vision.** Projector and runtime shapes match; image quality and the
-   image-token bias path are unmeasured.
+   acceptance rate and the exact target-verification behaviour on 1214 were
+   unmeasured. **Status:** measured. Greedy acceptance is 89–96% on code,
+   79–87% on reasoning, 44–61% on prose. Sampled equivalence under speculation
+   is **not** proven and is not claimed.
+3. **Vision.** Projector and runtime shapes match; image quality was unmeasured.
+   **Status:** partially resolved. One synthetic 64x64 image was accepted and
+   encoded. No real photograph, OCR or chart was tested.
 4. **Long context.** The KV accounting is derived from the engine's constants;
-   functional behaviour at 128K/1M is unmeasured.
+   functional behaviour at 128K/1M was unmeasured. **Status:** allocation at
+   1,048,576 tokens is verified; retrieval beyond 32K tokens is **not**
+   validated. The largest prompt actually prefilled is 32,596 tokens.
 5. **Tool calling.** Template and parser agree on syntax; multi-turn agentic
-   reliability is unmeasured.
-6. **Build.** CMake configures for gfx1151 against the patched tree with the
-   project-local dependencies, but the binary has not been compiled in this
-   session; the compile is a CPU/memory-heavy step to run when the machine is
-   idle.
+   reliability was unmeasured. **Status:** partially resolved. A single
+   `get_weather` call returned valid JSON arguments with
+   `finish_reason: "tool_calls"` on the V0.1 binary; no V0.2 tool record and no
+   multi-turn reliability campaign exist.
+6. **Build.** CMake configured for gfx1151 but the binary had not been compiled
+   in that session. **Status:** resolved. The binary builds, installs and runs;
+   `build/BUILD-INFO` records version, ROCm path and commit.
 
 None of these risks is hidden behind a placeholder: the affected features are
-off by default, and the validation programme exercises them in order.
+documented with their limits, and the two unvalidated claims (1M retrieval and
+sampled equivalence) are called out explicitly rather than implied.

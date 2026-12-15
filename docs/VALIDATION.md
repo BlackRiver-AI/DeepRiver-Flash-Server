@@ -1,203 +1,497 @@
-# Validation programme
+# Validation
 
-Two phases. **Phase A** is complete and contains no model execution. **Phase B**
-loads the model and must be run by the operator, stage by stage, with explicit
-approval each time.
+This page records what was actually run against the 1214 checkpoint, in the
+order it was run, with the command, the expected result, the observed result
+and a status. It is a ladder: each rung assumes the ones above it passed.
 
-Nothing in Phase B has been executed. No output, speed or correctness claim for
-the 1214 checkpoint exists yet.
+Status vocabulary:
+
+| Status | Meaning |
+| --- | --- |
+| **pass** | Ran, produced the expected result, evidence recorded |
+| **passed-with-limits** | Ran and produced the expected result only within the stated scope |
+| **not validated** | Not run, or run without evidence that answers the question |
+
+Two rungs are explicitly **not validated**: 1M-token retrieval quality and
+distributional equivalence of sampled speculative decoding. They are marked in
+the table and explained in the sections below. Nothing here is extrapolated
+from an adjacent rung.
 
 ---
 
-## Phase A — static (completed)
+## 0. Evidence locations
 
-| # | Check | Command | Result |
+| Path | Contents |
+| --- | --- |
+| `build/BUILD-INFO` | host, ROCm, HIP arch, upstream commit, binary sha256 |
+| `run/preflight.json` | the last preflight report |
+| `logs/deepriver-<stamp>.log`, `logs/deepriver.log` | server log |
+| `benchmarks/data/*.json`, `benchmarks/data/index.csv` | campaign records |
+| `bench/results/*.json` | single-mode bench records |
+| `artifacts/v0.1/` | V0.1 baseline: binary, log, stats, props, slots |
+| `artifacts/v0.2/` | greedy/sampled equality records, server log, source |
+
+---
+
+## 1. Ladder summary
+
+| # | Rung | Status |
+| ---: | --- | --- |
+| 1 | Static checks (no model load) | pass |
+| 2 | Loader discovery on the real files | pass |
+| 3 | Memory budget arithmetic | pass |
+| 4 | Dry-run preflight with the default config | pass |
+| 5 | Full load, ready | pass |
+| 6 | Warm decode | pass |
+| 7 | Fresh prefill at 8K / 16K / 32K | pass |
+| 8 | Greedy equality, DSpark vs no DSpark | pass |
+| 9 | Sampled behaviour under speculation | **not validated** (distributional equivalence) |
+| 10 | Prompt-cache restore | pass |
+| 11 | Vision | passed-with-limits (one synthetic image, V0.2 feature run) |
+| 12 | Tool calling | pass (`benchmarks/data/features.json`) |
+| 13 | 32K prefill with Engram instrumentation | pass |
+| 14 | 1M context: allocation | pass |
+| 15 | 1M context: retrieval | **not validated** |
+| 16 | Shutdown cleanliness | pass |
+| 17 | Capability matrix (10 surfaces) | pass (`benchmarks/data/features.json`) |
+
+The table is the index; the sections below are grouped by topic, so their
+numbers do not match the rung numbers one to one.
+
+---
+
+## 2. Static checks (no model load, no GPU)
+
+```sh
+scripts/check-static.sh
+```
+
+Runs `tests/test_tools.py`, `scripts/test-loader.sh`,
+`tools/model_compat_check.py` and `tools/memory_budget.py`.
+
+Expected: every sub-check exits 0; the compatibility check reports 1042
+backbone tensors, 78 DSpark tensors, 298 vision tensors, all 384 experts in 40
+layers, 768,022,850 Engram rows.
+
+Observed: all four pass. The loader suite reports 10 synthetic cases plus the
+real shards.
+
+Status: **pass**.
+
+### 2.1 Loader discovery on the real checkpoint
+
+```sh
+scripts/test-loader.sh
+```
+
+Applies the patch series to a throwaway copy, compiles
+`runtime/shard_layout.cpp` with g++ and runs the ten-case suite, then runs the
+same discovery against the installed shards when `MODEL_ROOT` is set.
+
+Expected: ten cases pass; the real run prints `Engram in shard 3 of 7`.
+
+Status: **pass**.
+
+### 2.2 Memory budget arithmetic
+
+```sh
+python3 tools/memory_budget.py \
+  --model-root "$MODEL_ROOT" \
+  --context 1048576 --sessions 1 --profile maximum \
+  --dspark  "$MODEL_HOME/DeepSeek-V4.1-Flash-1214-DSpark.gguf" \
+  --mmproj "$MODEL_HOME/mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf"
+```
+
+Expected: positive host and GTT room, cache >= 8 GiB, and the seven device
+allocations matching the GGUF-derived sizes.
+
+Observed: dense 5.46 GiB, router copy 0.15, KV 1.14, prefill workspace 2.45,
+DSpark 8.42, vision 1.41, Engram staging 0.06 GiB. Resolved cache in the
+`maximum` profile: 95,907,853,231 B (89.3 GiB) on the measured machine.
+
+Status: **pass**.
+
+### 2.3 Dry-run preflight
+
+```sh
+./start.sh --dry-run
+```
+
+Expected: every gate passes, the resolved configuration and allocations print,
+exit 0, and nothing is loaded.
+
+Status: **pass**.
+
+---
+
+## 3. Full load and readiness
+
+```sh
+./start.sh --yes --wait
+```
+
+Expected log lines: `GGUF layout: 7 shards, Engram table in shard 3 of 7, 6
+backbone shard(s)`, the backbone and Engram sizes, the expert seed line, then
+`event=load_completed`.
+
+Observed:
+
+* `load_completed` elapsed 91,687 ms in one run and 101,981 ms in another.
+* Expert seed: 11,124 of 11,161 experts cached (99.7%) from 88.96 GiB in
+  79.51 s, of which map 61.64 s and read 17.87 s.
+* After load: RSS 96,678 MiB, host `MemAvailable` 4,872 MiB, GPU device used
+  107,494 MiB of 114,688 MiB.
+
+Health and readiness:
+
+```sh
+curl -fsS http://127.0.0.1:8091/health
+curl -fsS http://127.0.0.1:8091/ready
+curl -sS  http://127.0.0.1:8091/v1/models
+```
+
+Expected: `{"status":"ok"}`; `{"status":"ready","model":"blackriver-deepriver-flash-1214"}`;
+a model list whose only entry is `blackriver-deepriver-flash-1214` with
+`context_length` 1048576 and `input_modalities` `["text","image"]`.
+
+Status: **pass**.
+
+---
+
+## 4. Warm decode
+
+```sh
+python3 benchmarks/campaign.py --tag v0.2-dspark-on --phase decode
+```
+
+Protocol: 2 warm-up runs discarded, 6 measured runs, 128 generated tokens,
+temperature 0, thinking disabled, identical prompt per workload.
+
+Expected: stable medians per workload, DSpark acceptance reported, no repetition
+collapse.
+
+Observed (median of 6, min–max, tokens/s):
+
+| Workload | V0.1 baseline | V0.2 no DSpark | V0.2 DSpark |
 | --- | --- | --- | --- |
-| A1 | Files present, sizes match the pinned revision | `tools/preflight.py --hash-mode sample` | pass (9/9 GGUF) |
-| A2 | SHA-256 values equal the pinned HF revision | manifest vs `SHA256SUMS` | pass (full hashing deferred) |
-| A3 | GGUF headers well formed (v3, 1043 tensors) | `tools/gguf_inspect.py` | pass |
-| A4 | Shard layout: Engram in shard 3 of 7 | `tools/layout_check` | pass |
-| A5 | Loader discovery unit tests | `scripts/test-loader.sh` | pass (10 cases) |
-| A6 | Upstream layout (table last) still supported | idem | pass |
-| A7 | Every bound tensor name/shape/type | `tools/model_compat_check.py` | pass (1042 tensors) |
-| A8 | All 384 experts in 40 layers | idem | pass |
-| A9 | Architecture metadata vs engine constants | idem | pass (all keys) |
-| A10 | Engram buckets, token map, row count, type | idem | pass (768,022,850 rows) |
-| A11 | DSpark metadata and tensor shapes | idem | pass (78 tensors) |
-| A12 | Vision metadata and tensor shapes | idem | pass (298 tensors) |
-| A13 | Tokenizer, chat template, tool syntax | idem + template read | pass |
-| A14 | Memory budget arithmetic | `tools/memory_budget.py` | pass |
-| A15 | start/stop lifecycle (with a stub process) | `start.sh`/`stop.sh` | pass |
-| A16 | Coexistence gate with ComfyUI running | `start.sh --dry-run` | blocks correctly |
-| A17 | CMake configure for gfx1151 with patched tree | `scripts/build.sh` (configure) | pass |
-| A18 | Full compile + `bin/gufo` | `scripts/build-watch.sh` | pass (0.42.0-deepriver, 455 MB) |
-| A19 | Binary checks: `--version`, `ldd`, gfx1151 code objects, provider symbols | `bin/gufo --version`, `ldd`, `strings`, `nm` | pass |
-| A20 | Preflight with the validation config | `start.sh --dry-run --allow-coexist` | pass (32K, 1 session, 32 GiB cache) |
+| code | 19.07 (16.997–19.157) | 19.75 (19.559–20.062) | 34.06 (28.115–34.146) |
+| prose | 18.96 (18.858–19.198) | 19.69 (19.481–19.779) | 21.62 (21.077–21.765) |
+| reasoning | 18.58 (18.516–18.669) | 19.42 (19.347–19.538) | 31.65 (30.916–31.823) |
 
-Evidence for A15/A16: the stub launch recorded a PID, `stop.sh --status` found
-it, `--dry-run` refused beside ComfyUI with exit 6, and a second start refused
-with the running PID. No model was involved.
+Cold first request (expert cache not yet settled):
 
-Phase A is complete. The compile ran under `scripts/build-watch.sh`: 2 jobs
-initially, raised to 4 while `/proc/pressure/memory` stayed at 0 and
-`MemAvailable` above 100 GiB, all under `nice 19`/`ionice idle`; ComfyUI was
-never touched. The binary was verified with `--version`, `ldd` (no missing
-libraries), gfx1151 code-object strings and provider symbols, and the full
-preflight passes with `config/deepriver.validation.env`.
+| Workload | V0.1 | V0.2 no DSpark | V0.2 DSpark |
+| --- | --- | --- | --- |
+| code | 14.90 | 18.99 | 22.45 |
+| prose | 14.33 | 19.43 | 15.26 |
+| reasoning | 15.13 | 19.32 | 23.52 |
 
-Nothing in Phase B has been executed, and it still requires explicit approval.
+DSpark greedy acceptance: code 89–96%, reasoning 79–87%, prose 44–61%.
+
+Status: **pass**.
 
 ---
 
-## Phase B — runtime (not executed)
-
-Rules:
-
-* Run only with explicit approval, one stage at a time.
-* ComfyUI must be stopped by **you**, or coexistence explicitly authorised.
-* Record the exact command, profile, context, and the `build/BUILD-INFO`.
-* A stage that fails stops the programme; do not skip ahead.
-* Do not report tokens/s before stage B10, and never from a single run.
-
-### B0. Loader-only (no GPU)
-
-The `load_probe` binary built by `BUILD_TESTS=1` opens the model with
-`validate_only` and returns before ROCm initialisation or any allocation.
+## 5. Fresh prefill
 
 ```sh
-PROBE=$(find build/out -name deepseek41flash_load_probe -type f | head -1)
-"$PROBE" "<MODEL_ROOT>/…-00001-of-00007.gguf" \
-  --dspark "<MODEL_HOME>/DeepSeek-V4.1-Flash-1214-DSpark.gguf"
+python3 benchmarks/campaign.py --tag v0.2-dspark-on --phase prefill \
+  --prompt-tokens 8192,16384,32768
 ```
 
-Pass: prints the shard layout, backbone size and Engram size; exits 0; no GPU
-memory allocated. This is the first proof that the patched engine accepts the
-real files.
+Each prompt carries a unique UUID prefix and `cache_prompt: false`, so the
+number is real prefill and not a restore.
 
-### B1. Full-stack model load
+Expected: prompt tokens/s in the hundreds, rising with prompt length, no OOM.
 
-The default configuration is the complete stack: native 1M context, DSpark,
-BF16 vision, expert streaming and the dynamically calculated maximum cache.
+Observed (token/s):
 
-```sh
-./start.sh --wait
-```
+| Prompt | V0.2 with DSpark | V0.2 without DSpark |
+| ---: | ---: | ---: |
+| 8,171 | 863.7 | 885.1 (8,166) |
+| 16,314 | 917.4 | 943.9 (16,312) |
+| 32,596 | 930.9 | 950.7 (32,593) |
 
-Pass: the log reports `Engram table in shard 3 of 7`, six backbone shards, the
-resolved cache (≈85 GiB when the machine is otherwise idle), DSpark and vision
-loads; `/ready` answers; `GET /v1/models` returns
-`blackriver-deepriver-flash-1214`.
+V0.1 has no campaign prefill record. Its only prefill evidence is
+`artifacts/v0.1/deepriver-baseline.log` and the aggregate in
+`artifacts/v0.1/stats-after.txt` (361.5 tok/s prefill over mixed requests),
+which is a different protocol and is not comparable.
 
-If this fails, do not lower quality: rerun with
-`--config config/deepriver.validation.env` (32K, safe 32 GiB, DSpark/vision
-off) to locate the failing component, then re-enable one axis at a time.
-
-### B2. Ordinary autoregressive generation (DSpark on)
-
-```sh
-curl -sS http://127.0.0.1:8091/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"model":"blackriver-deepriver-flash-1214","messages":[{"role":"user",
-       "content":"What is the capital of France? Give only the city name."}],
-       "temperature":0,"max_tokens":64}'
-```
-
-Pass: "Paris"-class answer; no repetition collapse; coherent multi-paragraph
-output for three different prompts. Record the raw JSON.
-
-### B3. Correctness and reference behaviour
-
-* Tokenizer round-trip on the checkpoint's `chat_template.jinja` golden cases
-  (upstream `deepseek41flash.chat_template_test`, CPU).
-* Determinism: the same prompt twice at `temperature: 0` gives the same text
-  (same session or fresh session).
-* Reasoning: with thinking on, the answer contains a reasoned trace and ends
-  with the expected stop token; with thinking off, no trace.
-* Compare a handful of short factual prompts against the model's published
-  examples (`examples.md`) qualitatively. No reference logits for 1214 exist
-  locally; do **not** claim numerical parity with another engine without a
-  proper logit comparison.
-
-### B4. Expert streaming
-
-* Watch `/metrics` and the log during a 2K prefill and 256 decode tokens.
-* Hit/miss and read bytes must move; the process must not grow into swap.
-* Restart and confirm a cold cache reproduces slower first tokens.
-* Reduce `EXPERT_CACHE_BYTES` and confirm the smaller cache still serves.
-
-Pass: no OOM, no swap growth beyond headroom, correct output throughout.
-
-### B5. DSpark
-
-Only after B2–B4. Start with `DSPARK_ENABLED=1`, `--wait`, then:
-
-```sh
-bench/bench.sh decode --max-tokens 256 --runs 3
-```
-
-Pass: greedy output identical to B2 for the same prompt; acceptance rate
-reported; no crash on rejected drafts; disabling DSpark returns to B2
-behaviour.
-
-### B6. Prompt caching
-
-```sh
-bench/bench.sh cache --prompt-tokens 4096
-```
-
-Pass: the second request reports cached prompt tokens and is measurably faster;
-changing `CONTEXT` or the model invalidates the cache rather than restoring
-stale state; disk cache survives a restart and is rejected when incompatible.
-
-### B7. Native tool calling
-
-```sh
-bench/bench.sh tools
-bench/bench.sh agent --turns 6
-```
-
-Pass: a single `get_weather` call with valid JSON arguments; multi-turn loop
-completes, tool ids are stable, results are accepted, and the final answer uses
-them. Streamed tool calls must arrive incrementally and validate.
-
-### B8. Vision
-
-```sh
-# VISION_ENABLED=1
-bench/bench.sh vision --image /path/to.png
-```
-
-Pass: a correct, specific description; text-only requests unaffected with
-vision disabled; no image bias allocated when disabled.
-
-### B9. Long context at the native maximum
-
-The default is `CONTEXT=1048576`; validate it directly rather than by changing
-the parameter:
-
-* prompts of 32K, 128K, 256K, 512K and ~1M tokens in the same server;
-* memory before/after, KV growth close to 1.14 GiB at 1M;
-* a needle-in-a-haystack prompt at each depth;
-* prefill time and TTFT recorded at each depth.
-
-Pass: no OOM, coherent recall at each depth. Accepting a `--context` value is
-not proof of functional long context.
-
-### B10. Performance
-
-`docs/BENCHMARKS.md` protocol; report medians, cache state, acceptance and
-hit rates. Targets are 20–30 tok/s decode with DSpark and 900–1,200 tok/s
-prefill, measured, not assumed.
-
-### B11. OpenCode integration
-
-Point a copy of `examples/opencode.json` at `127.0.0.1:8091`, run a real coding
-task, confirm streaming, reasoning display, tool calls, and a long session. Keep
-the user's existing configuration untouched.
+Status: **pass** for V0.2.
 
 ---
 
-## Pass/fail policy
+## 6. Greedy equality: DSpark vs no DSpark
 
-A capability is "validated" only when its stage above passed with recorded
-evidence. Until then the status table in `README.md` says **no**, and no text in
-this repository may imply otherwise.
+```sh
+# same binary, two launches, greedy
+python3 benchmarks/campaign.py --tag greedy-dspark --phase decode      # DSPARK_ENABLED=1
+# restart with DSPARK_ENABLED=0, then:
+python3 benchmarks/campaign.py --tag greedy-nodspark --phase decode
+```
+
+Expected: for each workload, the measured `decode` records have the same
+`text_sha256` in both files.
+
+```sh
+python3 - <<'PY'
+import glob, json
+def table(tag):
+    out = {}
+    for path in glob.glob(f"benchmarks/data/*-{tag}.json"):
+        for r in json.load(open(path))["records"]:
+            if r.get("workload") == "decode" and r.get("phase") == "measured":
+                out[r["name"]] = r["text_sha256"]
+    return out
+a, b = table("greedy-dspark"), table("greedy-nodspark")
+for name in sorted(a):
+    print(name, "identical" if a[name] == b.get(name) else "DIFFERENT")
+PY
+```
+
+Observed: identical for code, prose and reasoning. The recorded evidence is
+`artifacts/v0.2/dspark-greedy-correct.json` and
+`artifacts/v0.2/nodspark-greedy.json`, which are ad-hoc captures keyed by
+workload with the prompt, the `content`, `usage` and wall time; their `content`
+fields match per workload.
+
+Status: **pass**.
+
+This is the correctness evidence for the grouped BF16 kernel (patch 0002) and
+the Markov BF16 quantiser (patch 0004): if either made a token's result depend
+on which other tokens shared the verification launch, greedy equality would
+break.
+
+---
+
+## 7. Sampled behaviour under speculation
+
+```sh
+python3 bench/bench.py --mode decode --max-tokens 128 --runs 1 \
+  --json-out artifacts/v0.2/dspark-sampled.json     # DSPARK_ENABLED=1
+python3 bench/bench.py --mode decode --max-tokens 128 --runs 1 \
+  --json-out artifacts/v0.2/nodspark-sampled.json   # DSPARK_ENABLED=0
+```
+
+Temperature 0.8, seed 42.
+
+Expected (the only defensible expectation): the two runs produce different text
+because the RNG streams differ.
+
+Observed: different text. Coherence was read qualitatively on both.
+
+Status: **not validated**. Producing different text is expected and is not
+evidence either way. No test was run that could distinguish a correct sampler
+under speculation from a subtly wrong one — that would need a distributional
+test (many seeds, a divergence metric, or logit-level comparison), which does
+not exist here. Any text in this repository that implies sampled speculation
+is distributionally equivalent is wrong.
+
+---
+
+## 8. Prompt-cache restore
+
+```sh
+python3 benchmarks/campaign.py --tag v0.2-dspark-on --phase cache
+```
+
+Sends the same 4,132-token prompt twice and compares
+`usage.cached_tokens`.
+
+Expected: the second request restores all prompt tokens and prefills none.
+
+Observed: cold run prefilled 4,132 tokens; warm run restored 4,132 of 4,132
+tokens from the RAM cache, prefilled 0, restore 0.6 ms.
+
+Status: **pass**.
+
+Agent-shaped check (system prompt plus a growing transcript, 96 tokens per
+turn, 4 turns): end-to-end 16.33 tok/s, 324 generated tokens in 19.84 s.
+Per-turn cached/total: 32/35, 105/124, 211/230, 313/332.
+
+```sh
+python3 benchmarks/campaign.py --tag v0.2-dspark-on --phase agent --agent-turns 4
+```
+
+Status: **pass**.
+
+---
+
+## 9. Vision
+
+```sh
+python3 bench/bench.py --mode vision --image <synthetic-64x64.png>
+```
+
+Server launched with `VISION_ENABLED=1`.
+
+Expected: a HTTP 200 with a description, and no effect on text-only requests.
+
+Observed: a synthetic 64x64 image was accepted and encoded. That is the entire
+scope of the evidence.
+
+Status: **passed-with-limits**. One synthetic image is not a vision
+validation: no real photograph, no OCR, no chart, no multi-image request, no
+image-quality comparison against another engine was run.
+
+---
+
+## 10. Tool calling
+
+```sh
+python3 bench/bench.py --mode tools
+```
+
+Expected: one `get_weather` call, `valid_json_arguments: true`,
+`finish_reason: "tool_calls"`.
+
+Observed: two independent records.
+
+- V0.1 baseline binary, `artifacts/v0.1/bench/tools.json`: three runs, each
+  returning `{"city":"Paris"}` as valid JSON with `finish_reason: "tool_calls"`.
+- V0.2 binary, `benchmarks/verify_features.py` (record in
+  `benchmarks/data/features.json`): `tools.call PASS`, one
+  `get_weather` call with `arguments: "{\"city\":\"Paris\"}"`.
+
+Status: **pass** for single-call correctness on both builds. Multi-turn
+agentic reliability has no recorded campaign; the agent benchmark in
+`benchmarks/data/` measures a growing chat transcript, not a tool loop.
+
+---
+
+## 11. 32K prefill with Engram instrumentation
+
+```sh
+DS41_ENGRAM_STATS=1 ./start.sh --yes --wait
+python3 benchmarks/campaign.py --tag v0.2-dspark-on --phase prefill \
+  --prompt-tokens 32768
+```
+
+Expected: Engram interval and total lines in the server log, prefill in the
+hundreds of tokens/s, no host wait spike.
+
+Observed: a 17.7K-token prompt read 783,264 rows, 107.6 MiB, at 7.32–7.50
+us/row read CPU and 0.63 us/row dequantise, with 0.00 ms host wait. The 32K
+campaign prefill measured 930.9 tok/s with DSpark and 950.7 tok/s without.
+
+Status: **pass** for I/O cost. Retrieval quality is a different question and is
+not covered.
+
+---
+
+## 12. 1M context: allocation
+
+```sh
+# default config
+grep '^CONTEXT=' config/deepriver.env      # CONTEXT=1048576
+./start.sh --yes --wait
+curl -sS http://127.0.0.1:8091/props | python3 -m json.tool
+```
+
+Expected: `/props` reports `default_generation_settings.n_ctx` 1048576; KV
+accounting at 1.14 GiB; the process starts without OOM.
+
+Observed: the server starts with `--context 1048576`, `/props` reports
+1048576, and the load completes with the device at 107,494 of 114,688 MiB.
+No prompt anywhere near 1M tokens was sent.
+
+Status: **pass** for allocation, **not validated** for retrieval.
+
+---
+
+## 13. 1M context: retrieval
+
+No command. No needle-in-a-haystack prompt beyond 32K tokens, no long-document
+QA, no recall measurement at 128K/256K/512K/1M was run.
+
+Status: **not validated**. Accepting `--context 1048576` proves the
+allocations exist; it does not prove the model retrieves anything from a
+million-token prompt. The largest prefill actually measured is 32,596 tokens.
+
+---
+
+## 14. Shutdown cleanliness
+
+```sh
+./stop.sh
+tail -n 5 logs/deepriver.log
+tools/stats.py --from-log logs/deepriver.log
+```
+
+Expected: `event=shutdown_requested signal=15`, a final expert-cache summary,
+`Engram total` when instrumentation was on, exit of the tracked pid, no orphan
+process, `/health` unreachable afterwards.
+
+Observed: every recorded run logs `event=shutdown_requested signal=15` followed
+by `expert cache total: …` and, with instrumentation, `ds41: Engram total: …`.
+The final cache line of one run was `99.1% route hits, 1.86 MiB read/token,
+2.61 ms host wait/token (1.95 routes, 0.54 reads), 89.32 GiB allocated,
+139.95 GiB prefetched (4.96 GiB dropped)`. `stop.sh` reported the pid exited
+and its post-stop `/health` probe found nothing listening.
+
+Status: **pass**.
+
+---
+
+## 15. What was deliberately not run
+
+| Not run | Why |
+| --- | --- |
+| 128K/256K/512K/1M retrieval | needs prompts and a recall protocol that do not exist here |
+| Distributional test of sampled speculation | needs many seeds and a divergence metric |
+| Multi-user concurrency | `--sessions 1`; no batching in this provider |
+| Numeric parity against another engine | no reference logits for 1214 exist locally |
+| Long-running soak (hours) | not run |
+| Thermal or power measurement | not instrumented |
+| Real-photograph vision | only a synthetic 64x64 image was used |
+
+---
+
+---
+
+## 16. Capability matrix
+
+`benchmarks/verify_features.py` exercises every surface the README claims
+against a running server and writes one record per check. The run used for the
+v0.2 release passed 10 of 10:
+
+| Check | Surface | Result |
+| --- | --- | --- |
+| `health` | `GET /health` | 200 `{"status":"ok"}` |
+| `ready` | `GET /ready` | 200 `{"status":"ready", ...}` |
+| `models` | `GET /v1/models` | `blackriver-deepriver-flash-1214` listed |
+| `chat.completion` | non-streaming chat | text returned with a usage block |
+| `chat.stream` | SSE with `stream_options.include_usage` | first delta, final usage |
+| `reasoning.native` | `thinking: {"type":"enabled"}` | `reasoning_content` populated |
+| `tools.call` | function tool | one `tool_calls` entry, valid JSON arguments |
+| `vision` | image input | correct colour named for a synthetic image |
+| `messages.anthropic` | `POST /v1/messages` | text block returned |
+| `cache.reuse` | repeated 4.5K-token prompt | 4,541 of 4,541 tokens cached |
+
+```sh
+python3 benchmarks/verify_features.py --json-out benchmarks/data/features.json
+```
+
+Status: **pass** for the matrix as a whole. It proves the surfaces answer; it
+does not prove retrieval quality, sampling equivalence, concurrency or
+long-run stability, which section 15 lists as not run.
+
+---
+
+## 17. Reproducing the ladder
+
+```sh
+scripts/check-static.sh
+./start.sh --dry-run
+./start.sh --yes --wait
+curl -fsS http://127.0.0.1:8091/ready
+python3 benchmarks/campaign.py --tag local --phase all
+python3 bench/bench.py --mode tools
+python3 bench/bench.py --mode vision --image <file.png>
+./stop.sh
+tools/stats.py --from-log logs/deepriver.log
+```
+
+Expect the warm medians to land inside the ranges in section 4 only if the
+expert cache has settled. The first few requests after a long prefill run at
+about 15–16 tok/s; see [KNOWN_ISSUES.md](KNOWN_ISSUES.md).

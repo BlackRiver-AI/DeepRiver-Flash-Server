@@ -25,7 +25,8 @@ curl -sS "$BASE/v1/chat/completions" \
     ]}
   ],
   "temperature": 0,
-  "max_tokens": 256
+  "max_tokens": 256,
+  "thinking": {"type": "disabled"}
 }
 JSON
 echo

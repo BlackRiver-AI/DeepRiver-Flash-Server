@@ -1,176 +1,394 @@
 # Architecture
 
-BlackRiver DeepRiver Flash Server is a thin, explicit product layer around the
-Gufo `gfx1151` engine:
+BlackRiver DeepRiver Flash Server is a product layer around a patched Gufo
+engine. The engine is upstream Gufo 0.42.0 at commit
+`adb90a3618869d27ec94d10908324d899527f7b2` (MIT), modified by
+`patches/0001`–`0006`. DeepRiver wrote none of the HIP kernels, the decoder,
+the MoE path, the attention path, the Engram kernels, the vision tower or the
+DSpark algorithm; those are upstream. See
+[THIRD_PARTY.md](THIRD_PARTY.md) and the attribution section of
+[OPTIMIZATIONS.md](OPTIMIZATIONS.md).
 
-```
-start.sh / stop.sh                operator entry points (no model work)
-        │
-        ▼
-gufo  (upstream 0.42.0 + DeepRiver patch)
- ├── HTTP server            OpenAI /v1/*, Anthropic /v1/messages, /health, /ready,
- │                          /metrics, /props, prompt-cache manager
- ├── text runner            sessions, scheduler, sampling, DSpark, prompt lookup,
- │                          reasoning/tool contracts, vision prompt assembly
- └── deepseek41 provider
-      ├── runtime/model_data.cpp   GGUF open, metadata validation, weight binding,
-      │   ├── shard_layout.cpp     ← DeepRiver: content-based Engram discovery
-      │   └── engram_open          table mmap, row reader, fadvise(RANDOM)
-      ├── runtime/v41_decode.cpp   40-layer decoder graph, KV sources, indexer,
-      │                            Engram lookup, FP4 KV, prompt batches
-      ├── runtime/v41_session.cpp  per-session state, snapshots, restoration
-      ├── runtime/v41_dspark.cpp   3-stage drafter, verification, Markov rerank
-      ├── runtime/expert_store.cpp routed-expert cache over HIP expert_stream
-      ├── kernels/rocm/*.hip.cpp   gfx1151 kernels (GEMV/MMQ, attention, MoE,
-      │                            hyper-connections, Engram, vision)
-      └── vision/encoder.hip       deepseek41v vision tower + 3×3 aligner
-```
-
-DeepRiver changes **one** engine concern (shard/Engram discovery) and adds no
-kernels. Everything else is upstream behaviour at a pinned commit.
+The parts DeepRiver does own are the shard-layout discovery (patch 0001), the
+grouped BF16 drafter projection (0002), the wide-prefill retention and prewarm
+(0003), the BF16 Markov quantiser (0004), Engram I/O instrumentation (0005),
+lazy vision upload (0006), and everything outside `build/src/`: `start.sh`,
+`stop.sh`, `tools/`, `bench/`, `benchmarks/`.
 
 ---
 
-## 1. Load sequence
+## 1. Process layout
 
-1. `start.sh` runs `tools/preflight.py`: pinned file sizes, layout, full
-   architecture/tensor check, memory budget, port, foreign GPU workloads,
-   binary and its shared libraries. Nothing is loaded.
-2. On confirmation the server starts; the provider probes
-   `general.architecture == deepseek41`.
-3. `ds41_engine_open`:
-   * resolves the shard list from `-00001-of-0000N.gguf`;
-   * `deepriver::DiscoverLayout` reads each shard's GGUF header, requires
-     exactly one table-only Engram shard, validates split bookkeeping and
-     returns `{backbone_paths, engram_path}`;
-   * `model_open(backbone)` maps only the six backbone shards (plus the
-     metadata shard) — the 103 GiB table is never part of the resident map;
-   * `config_validate_model` checks every semantic metadata value;
-   * `weights_bind` binds the fixed tensor schema and validates every shape and
-     type;
-   * `engram_open` maps the table alone, checks `split.tensors.count`, the row
-     count from the metadata bucket sizes, the row type, and sets
-     `POSIX_FADV_RANDOM`;
-   * DSpark (if configured) is opened and shape-validated the same way.
-4. With `validate_only` (the probe tool) the engine stops here: **no GPU
-   initialisation, no allocation**. This is the Phase A loader check.
-5. Otherwise ROCm initialises, dense weights upload, routers are narrowed to
-   BF16, and the expert store is sized from available memory.
+```
+start.sh / stop.sh                 operator entry points; no model work
+        |
+        v
+bin/gufo  (upstream 0.42.0-deepriver)
+ |
+ +-- serving/api            HTTP transport, route table, OpenAI/Anthropic
+ |                          handlers, streaming SSE encoders
+ +-- serving/text           scheduler, request admission, component prompt
+ |                          cache, sampling, stop/grammar constraints
+ +-- models/deepseek41flash the 1214 provider: runner, decoder, drafter,
+ |                          expert store, Engram reader, vision encoder
+ +-- runtime/hip             expert_stream store, HIP page/stream primitives
+ +-- platform/               files, pages, sockets
+```
 
-Failure is always explicit: unsupported, ambiguous or inconsistent structures
-throw and the server exits; nothing is guessed.
+One process serves one model. There is no request router, no second binary and
+no multi-process worker pool; the only pools are threads inside the process (the
+Engram reader and the expert-store I/O workers).
 
 ---
 
-## 2. Memory model
+## 2. End-to-end request path
 
-Strix Halo is unified-memory: there is no separate VRAM pool. The engine treats
-memory in three classes.
+```mermaid
+flowchart TD
+    A[client POST /v1/chat/completions] --> B[HttpServer::handle_request]
+    B --> C[HandleOpenAiChat]
+    C --> D[DecodeChatRequest]
+    D -->|invalid| E[400 invalid_request_error]
+    D --> F[TextGenerationBackend::start_chat]
+    F --> G[TextGenerationScheduler admits a Request]
+    G --> H{component cache\nprefix hit?}
+    H -->|yes| I[restore snapshot: KV + Engram history + ring]
+    H -->|no| J[full prefill]
+    I --> K[DeepSeekTextRunner::Prefill]
+    J --> K
+    K --> L{max_input_tokens > PrefillBatch\nand WantsWidePrefill?}
+    L -->|yes| M[WidePrefill::Acquire + MapWideScratch]
+    L -->|no| N[narrow batch rows]
+    M --> O[ds41_decoder eval_rows per layer]
+    N --> O
+    O --> P[router -> ExpertStore::Prepare]
+    P --> Q[expert_stream reads from NVMe]
+    O --> R[EngramPool::Submit for layers 1 and 14]
+    R --> S[positioned reads + dequant]
+    O --> T{DSpark enabled?}
+    T -->|yes| U[ds41_dspark_draft: 3 stages, up to 5 drafts]
+    U --> V[target verifies drafts in one pass]
+    T -->|no| W[one token per step]
+    V --> X[sampler / greedy]
+    W --> X
+    X --> Y[GenerationEvent stream]
+    Y --> Z[SSE data: frames, usage, DONE]
+    X --> AA[component cache capture, optional disk write]
+```
 
-| Class | Contents | Where |
+The path in order:
+
+1. `HttpServer::handle_request` matches the path and dispatches. `/health`,
+   `/ready`, `/v1/models` and `/metrics` are handled before the route table;
+   everything else goes through it (`register_routes`).
+2. `HandleOpenAiChat` decodes the body in Rust through `DecodeChatRequest`
+   (`src/protocol/chat_request`), then asks the compatibility validator whether
+   each field is allowed on that endpoint.
+3. `TextGenerationBackend::start_chat` creates a scheduler `Request`. Admission
+   is serial: with `--sessions 1` one request owns the GPU; others wait and are
+   counted in `llamacpp:requests_deferred`.
+4. `TextGenerationScheduler::Request::Wait` drives the generation loop and
+   forwards `TokenPiece` callbacks to the SSE writer. TTFT and inter-token
+   latency are recorded into the Prometheus histograms by
+   `RecordServerMetrics`.
+5. The runner either restores a prompt-cache snapshot or prefills. In both
+   cases decoding runs through `DeepSeekTextRunner::Decode` /
+   `Session::Evaluate`, which calls `eval_rows` on the decoder.
+
+Streaming and non-streaming share the generation path; only the encoder
+differs (`ChatStream::emit_text_delta`, `gufo_chat_stream_tool_delta`,
+`gufo_chat_stream_finish`).
+
+---
+
+## 3. Component responsibilities
+
+| File | Responsibility | Named entry points |
 | --- | --- | --- |
-| Device-resident | dense weights, shared experts, routers, attention, Engram gates, KV, scratch | GPU-accessible allocations |
-| Host-mapped, read-only | token embedding (one row dequantized per token), Engram table (rows read on demand) | file mappings + page cache |
-| Streamed | routed expert gate/up/down | NVMe → bounded GPU cache |
-
-No silent CPU fallback exists for GPU math: if a kernel or allocation fails, the
-engine reports it. Host work is limited to tokenizer, orchestration,
-dequantizing embedding rows, Engram row decode and I/O staging.
-
-The streamed expert cache is sized at startup as
-`min(MemAvailable − our fixed allocations − headroom, GTT_total − foreign GTT −
-device allocations − reserve)`, so both the host and the GPU-mapping ceiling
-are respected; exact numbers are in [MEMORY-BUDGET.md](MEMORY-BUDGET.md).
-
----
-
-## 3. Engram: SSD-backed n-gram memory
-
-* 48 heads (2 layers × 3 columns × 8 heads), each with its own bucket range in
-  one IQ4_NL table of 768,022,850 rows × 256 values (144 bytes/row).
-* For each token the runtime hashes 4-grams per head into 48 rows. Rows are
-  read with positioned reads from the mapped file, staged in **pinned host
-  memory**, then uploaded in a batch. A second buffer set lets the next batch's
-  rows land while the current batch runs (lookahead), and submission is FIFO
-  (layer 1 before layer 14).
-* `POSIX_FADV_RANDOM` stops read-ahead from growing page cache and competing
-  with the expert cache. The table is never uploaded wholesale.
-* Row type is validated at load (`Q8_0`, `Q2_K`, `Q4_K`, `Q5_K`, `Q6_K`,
-  `IQ4_NL`, `MXFP4`, `MXFP8`), so a future higher-precision table can be
-  swapped in without a code change.
+| `src/serving/api/api_routes.cpp` | route table, health/ready/metrics, `/props`, `/slots`, completion and chat wiring, SSE plumbing | `HttpServer::register_routes`, `HttpServer::handle_request`, `UsageJson`, `WithTiming`, `LlamaProps`, `LlamaSlots` |
+| `src/serving/api/openai_chat.cpp` | OpenAI chat handler: request decode, stream encoding, tool deltas | `HandleOpenAiChat`, `GenerationStream::Feed` |
+| `src/serving/text/text_generation_scheduler.cpp` | request admission, one GPU batch at a time, cache lookup, cancellation, metrics | `TextGenerationScheduler`, `Request::Wait`, `WriteGenerationTrace` |
+| `src/serving/text/text_model_runner.cpp` | bridges the scheduler to the model runner; leases, prefill offsets, snapshot save/restore | `TextModelRunner`, `lease->cached_tokens()` |
+| `src/serving/text/component_text_cache.cpp` | RAM/disk component prompt cache: capture, restore, compatibility, eviction | `ComponentTextCache`, `Lease::cached_tokens` |
+| `src/models/deepseek41flash/runner.cpp` | 1214 runner: tokenization, vision prompt assembly, prefill policy, wide-prefill ownership, expert-cache claim | `DeepSeekTextRunner::Prefill`, `PrepareImagePrompt`, `WidePrefill::Acquire`, `WidePrefill::Prewarm`, `ResourceClaim` |
+| `runtime/v41_decode.cpp` | 40-layer decoder graph: attention, MoE, hyper-connections, Engram lookup, KV store, wide rows | `eval_rows`, `make_activations`, `prepare_wide`, `ds41_decoder_map_wide`, `ds41_decoder_release_wide`, `EngramPool::Submit` |
+| `runtime/v41_dspark.cpp` | three-stage drafter, 128-row KV ring per stage, injection, draft batches, Markov rerank | `ds41_dspark_draft`, `ds41_dspark_draft_batch`, `ds41_dspark_inject_batch`, `moe`, `attention` |
+| `runtime/expert_store.cpp` | routed-expert store wiring for this checkpoint: layout, ranking, headroom | `ds41_expert_store_fit_available`, `ds41_expert_store_prefetch` |
+| `runtime/shard_layout.cpp` | **DeepRiver**: content-based Engram shard discovery | `deepriver::DiscoverLayout`, `ScanShard` |
+| `runtime/model_data.cpp` | GGUF open, metadata validation, weight binding, Engram table open, DSpark load | `ds41_engine_open`, `engram_open`, `weights_bind`, `config_validate_model` |
+| `runtime/v41_session.cpp` | per-session position, snapshots, restoration | session snapshot API |
+| `kernels/rocm/*.hip.cpp` | gfx1151 kernels: GEMV, MMQ, attention, MoE, Engram, vision | `ds41_v41_matmul_bf16`, `ds41_v41_matmul_bf16_batch`, `ds41_v41_quantize_markov_q4` |
+| `vision/encoder.hip` | `deepseek41v` BF16 tower and 3x3 aligner | `vision::Encoder::Upload`, `vision::Expand` |
+| `tools/memory_budget.py` | memory planner used by preflight and by the launcher's report | `model_accounting`, `PROFILES`, `kv_bytes_per_token` |
 
 ---
 
-## 4. Expert streaming
+## 4. Shard-layout discovery
 
-* All 384 experts × 40 layers × 3 projections are streamed; nothing is pruned.
-* The cache is a GPU-accessible buffer managed by Gufo's `expert_stream` store:
-  **class-LRU** eviction (after llama.cpp's ClassLRU) with a per-layer clock,
-  frequency classes and protection, 1 MiB read tasks cut at alignment, several
-  I/O workers, and router-predicted prefetch of the next layer.
-* The size is either derived (profile + real `MemAvailable` minus a fixed
-  footprint and headroom) or given explicitly and checked against free memory.
-* Instrumentation: hit/miss counters, displaced/read bytes and lookup
-  statistics are exposed through `/metrics` and the session stats.
+The checkpoint is a 7-shard split of 232 GiB (249 GB). The 103.00 GiB Engram table is
+shard 3, not the last shard. Upstream and the reference extension both assumed
+`shards.back()`.
 
----
+`deepriver::DiscoverLayout` (`runtime/shard_layout.cpp`) reads every shard's
+GGUF header and identifies the table by content: exactly one shard holding
+only `per_layer_token_embd.weight`, a 2-D table with a supported row type
+(`Q8_0`, `Q2_K`, `Q4_K`, `Q5_K`, `Q6_K`, `IQ4_NL`, `MXFP4`, `MXFP8`), and
+consistent `split.no` / `split.count` / `split.tensors.count` bookkeeping.
 
-## 5. Decoding
+```mermaid
+flowchart LR
+    S[7 shard paths] --> H[ScanShard each header]
+    H --> V{split.no == index\nsplit.count == 7?}
+    V -->|no| X[fail: inconsistent split]
+    V -->|yes| T{per_layer_token_embd.weight\nin exactly one shard?}
+    T -->|none or two| X2[fail: ambiguous layout]
+    T -->|one| U{table shard has 1 tensor,\n2-D, supported type?}
+    U -->|no| X3[fail: not a table-only shard]
+    U -->|yes| P[LayoutPlan: backbone = other 6 shards,\nengram = shard 3]
+    P --> M[model_open backbone only]
+    P --> E[engram_open table alone + FADV_RANDOM]
+```
 
-* **Autoregressive**: one token per step; decode batches of up to 8 rows share
-  kernel launches.
-* **DSpark** (optional): the drafter consumes the hc-mean of the target's
-  residual stream at layers 37–39, keeps a 128-row KV ring per stage, proposes
-  up to 5 tokens (block size 5) with a learned acceptance head and Markov
-  rerank, and the target verifies them in one pass. Rejected drafts fall back to
-  ordinary decoding. Greedy output is identical to AR by construction; sampled
-  output follows the same distribution.
-* **Prompt lookup**: copies from the prompt's own n-grams are verified through
-  the same speculative path; independent of DSpark and separately counted.
-* Reasoning is native (`</think>`); thinking effort follows the checkpoint's
-  own `effort_map`.
+`model_open` maps only the six backbone shards plus the metadata shard. The
+table is mapped separately by `engram_open`, which also checks the row count
+derived from the per-head bucket sizes and sets `POSIX_FADV_RANDOM` so
+read-ahead cannot grow page cache at the expert cache's expense.
 
----
+Ambiguity is an error, never a guess: two table shards, a table shard carrying
+other tensors, a mismatched split count, a non-2-D table, an unsupported row
+type or a single-shard split all abort with a message. The upstream layout
+(table last) still works. `scripts/test-loader.sh` runs ten synthetic cases
+against the real source and then the same discovery against the installed
+checkpoint.
 
-## 6. Context, KV and caching
+Log line produced by a successful start:
 
-* Native context 1,048,576 tokens; `--context` sets a per-request limit.
-* KV is FP4-compressed and stored only at KV source layers (2, 8, 14, 20);
-  indexer selections are cached per index source layer. ≈1,162 B/token.
-* Prompt cache: RAM snapshots of decoder state (KV + Engram history + ring),
-  optionally persisted to disk (`--cache-disk`), with a compatibility check on
-  model identity, tokenizer and runtime settings; mismatches invalidate the
-  cache instead of restoring wrong state.
-* Sessions reserve a full context each; the scheduler serialises GPU batches.
-
----
-
-## 7. Vision
-
-The BF16 `deepseek41v` tower runs only when an image is present. Images are
-padded to patch/aligner multiples, encoded, merged 3×3, projected to the 5120
-language embedding and spliced at the image placeholder span. Vision weights
-are uploaded lazily and can be disabled entirely for text-only operation
-(`VISION_ENABLED=0`).
+```
+GGUF layout: 7 shards, Engram table in shard 3 of 7, 6 backbone shard(s)
+```
 
 ---
 
-## 8. API
+## 5. Expert store: seeding and eviction
 
-OpenAI-compatible `GET /v1/models`, `POST /v1/chat/completions` (streaming and
-non-streaming, reasoning, tools, images), `/v1/completions`, `/v1/responses`;
-Anthropic `POST /v1/messages`; `GET /health`, `/ready`, `/metrics`, `/slots`,
-`/props`. The served identifier is `blackriver-deepriver-flash-1214`
-(`--served-model-name`).
+All 384 experts of all 40 layers are streamed; nothing is pruned, merged or
+requantised. The cache is a GPU-accessible buffer owned by
+`gufo::expert_stream::Store` (`runtime/hip/expert_stream/store.cpp`).
+
+Sizing: `Fit(grant_bytes)` is called after the sessions, the prompt-cache
+backing and the wide rows exist, with a grant computed by the launcher's
+planner and re-checked by the engine (`TextRunnerExpertCacheClaim`, headroom
+`kExpertHeadroomBytes` = 2 GiB). The measured configuration resolved
+95,907,853,231 B (89.3 GiB).
+
+Seeding: `Fit` reads `Policy::ranking` into the room left, while more than
+`live_floor_bytes` stay available. The ranking comes from
+`default_ranking` in `runtime/expert_store.cpp`, a built-in V4.1 frequency
+table (`expert_rank.inc`) covering the 11,161 expert-layer pairs the seed
+reports; an external `DS41_EXPERT_HISTOGRAM_V1` file can replace it. Each
+seeded expert receives
+`seed_uses * min(8, log2(1 + count))` uses, enough to survive the first
+eviction rounds. Measured seed: 11,124 of 11,161 experts (99.7%) from
+88.96 GiB in 79.51 s, of which 61.64 s mapping and 17.87 s reading.
+
+Eviction is class-LRU (after llama.cpp's ClassLRU), per layer:
+
+* uses decay with a half-life of 2,048 tokens of that layer's clock;
+* a `Prepare` counts at most `use_cap` = 4 uses per expert and advances the
+  clock by at most `clock_rows` = 16 tokens;
+* the victim is the slot with the largest `age / 2^class`, where
+  `class = floor(log2(uses))`, capped at `max_class` = 7.
+
+Reads: 1 MiB read tasks cut at alignment, several I/O workers, a demand stage
+and two prefetch halves. `Prefetch`/`Predict` stage the router's predicted
+next-layer experts without displacing anything; a prefetch that no later
+`Prepare` adopts is dropped and counted in
+`Stats::prefetch_dropped_bytes`. Once the cache is full, a batch larger than
+`recent_rows` = 16 tokens admits only experts that its last 16 tokens route
+and that it routes at least `max(4, tokens/32)` times; batches of at least
+`sweep_tokens` = 1,024 adopt a prefill-scale prefetch.
+
+`Release(bytes)` gives memory back to the host (used when the RAM prompt cache
+or a wide acquire needs room) and `Restore()` lets the cache grow back.
+`FloorBytes()` is the free-memory floor the cache respects.
 
 ---
 
-## 9. Process and lifecycle
+## 6. Engram worker pool
 
-* One process per model. `start.sh` writes `run/deepriver.pid` and
-  `run/deepriver.process.json` (pid, `/proc` start time, binary, host/port,
-  log path) and logs to `logs/deepriver-<stamp>.log`.
-* `stop.sh` validates pid + start time + recorded binary before SIGTERM, waits
-  for cache writes and GPU release, and only escalates to SIGKILL against the
-  verified process.
-* No other process is ever signalled, inspected destructively or tuned.
+The Engram table is a 768,022,850-row, 144 B/row IQ4_NL table on NVMe. For
+each token the runtime hashes 4-grams into 48 rows (2 layers x 24 columns).
+Rows are read with positioned reads from the mapping, dequantised on the CPU,
+and uploaded in a batch.
+
+`EngramPool` (`runtime/v41_decode.cpp`) is a persistent worker pool, not a
+per-step thread spawn:
+
+* `Submit(engine, rows, n, HostRows)` waits until fewer than `kRing` = 16 jobs
+  are outstanding, then publishes a ticket. Jobs run in strict FIFO order, so
+  layer 1's rows are always read before layer 14's and the current batch's
+  before the lookahead's.
+* Up to `kMaxWorkers` = 32 workers; the number woken is
+  `ceil(rows / 4)` capped at 32, where `rows` is the job's row count
+  (`tokens * 48`). A single-token decode therefore wakes 12 workers for its 48
+  rows; a 2,048-token prefill saturates the pool.
+* Two pinned buffer sets per layer alternate, so the next batch's rows land
+  while the current batch runs (lookahead). `join_engram_ahead` waits for the
+  lookahead at the point the decoder needs it.
+* `Wait(ticket)` blocks the caller on the batch. With `DS41_ENGRAM_STATS=1`
+  the pool counts jobs, rows, bytes, read CPU time, dequantise time and caller
+  wait, and logs an interval line every 2 s plus a `total` line at close.
+
+Measured on a 17.7K-token prompt: 783,264 rows, 107.6 MiB, 7.32–7.50 us/row
+read CPU, 0.63 us/row dequantise, 0.00 ms host wait.
+
+---
+
+## 7. Wide prefill workspace lifecycle
+
+A prompt longer than `PREFILL_BATCH` (2,048) needs extra decoder rows: about
+1.37 GiB (1,468,071,936 B) of GPU-mapped tail pages plus pinned host rows. The
+state machine is owned by `WidePrefill` in `runner.cpp`, backed by
+`prepare_wide`, `ds41_decoder_map_wide` and `ds41_decoder_release_wide`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Prepared: prepare_wide at make_activations, host still empty
+    Prepared --> Mapped: WidePrefill::Acquire, then MapWideScratch view switch
+    Mapped --> Mapped: next turn of the same session, no remap
+    Mapped --> Prepared: idle over 30 min, or a later Acquire needs the room
+    Prepared --> Refused: Acquire found no room
+    Refused --> Prepared: prompt ends, refusal cleared
+    Prepared --> [*]: shutdown
+```
+
+Rules encoded in the state machine:
+
+* `WidePrefill::Prewarm` runs when the first session is bound, before the
+  expert cache is seeded, so page creation happens while the host is empty.
+  This is the change that took the first map from 124,731.021964 ms to
+  0.055 ms.
+* Consecutive agent turns on the same slot keep the mapping; `End()` no longer
+  releases it.
+* `last_used_` plus `kWidePrefillRetention` (30 minutes) bounds the idle
+  lifetime.
+* A session whose acquire failed is refused for the rest of its prompt, so a
+  transient pressure episode cannot make it release the cache every turn.
+* `kWidePrefillMarginBytes` (512 MiB) is carried on top of
+  `WideScratchBytes() + store->FloorBytes()` when deciding whether room
+  exists.
+
+Before patch 0003 the rows were unmapped after every prefill (`unmap_ms`
+23–120) and recreated on the next long prompt.
+
+---
+
+## 8. DSpark propose / verify loop
+
+DSpark is a 3-stage draft model (`general.architecture = dflash`, block size 5,
+128 experts with 3 used per stage, MXFP4 experts, BF16 dense). It consumes the
+hyper-connection mean of the target's residual stream at layers 37, 38 and 39,
+keeps a 128-row KV ring per stage, and proposes up to 5 tokens per round. The
+target verifies them in one batched forward pass.
+
+```mermaid
+sequenceDiagram
+    participant T as target decoder
+    participant D as DSpark drafter
+    participant V as verification batch
+    note over T: token t decoded, layers 37-39 residual saved
+    T->>D: hc-mean of layers 37-39 (inject)
+    D->>D: ds41_dspark_inject -> stage 1..3 with KV ring
+    D->>D: acceptance head (conf_proj) + Markov rerank
+    D-->>V: up to 5 draft tokens
+    V->>V: one forward pass over t+1..t+5
+    V-->>T: verified drafts; rejected ones fall back to ordinary decoding
+    note over T: accepted drafts enter the KV/Engram history as normal tokens
+```
+
+Details that matter:
+
+* The drafter's grouped attention-output projection `o_a` is BF16 in this
+  checkpoint. It is dispatched to `ds41_v41_matmul_bf16_batch` (patch 0002),
+  which reads each BF16 weight row once for up to eight tokens and keeps one
+  FP32 accumulator per token. The K-tile order, weight decode and warp shuffle
+  reduction are the single-token `ds41_v41_matmul_bf16` kernel's, so a token's
+  result does not depend on which other tokens share the launch. That
+  row-invariance is what lets a batched verification pass compute the same
+  per-token values as verifying drafts one at a time; greedy byte-equality
+  against the non-speculative binary confirms it end to end.
+* `markov_w2` is `[256, 129280]` BF16. `ds41_v41_quantize_markov_q4` is
+  templated on the source type (patch 0004) and produces the 18.6 MB Q4 rerank
+  working set that fits gfx1151's 32 MiB MALL.
+* Prompt lookup (copies from the prompt's own n-grams) is a separate
+  speculative source, verified through the same path and counted separately in
+  `gufo_spec_lookup_tokens_total` / `gufo_spec_lookup_accepted_tokens_total`.
+* Greedy output with DSpark is byte-identical to the same binary with
+  speculation disabled. Sampled output is not claimed to be distributionally
+  equivalent; see [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+
+Measured greedy acceptance: code 89–96%, reasoning 79–87%, prose 44–61%.
+
+---
+
+## 9. KV, compressed attention and prompt cache
+
+* Native context 1,048,576 tokens (YaRN x16 over 65,536).
+* KV is stored only at source layers 2, 8, 14, 20 as FP4-compressed rows
+  (288 B) plus index-K rows (68 B), giving about 1,162 B/token: 38 MB at 32K,
+  1.14 GiB at 1M. The 128-row sliding-window ring is per decoder, not per
+  token.
+* Selection: the indexer scores 32 heads of dimension 128, top-k 512, with
+  candidate blocks of 8 (top 2,048 blocks) sourced from layer 20.
+* The prompt cache (`serving/text/component_text_cache.cpp`) stores decoder
+  component snapshots: KV at the source layers, Engram history and the ring.
+  It checks model identity, tokenizer and runtime settings before restoring,
+  and invalidates instead of restoring incompatible state. Budgets: 4 GiB RAM
+  (explicit, so it cannot silently evict experts) and 32 GiB on disk.
+* Measured restore: a 4,132-token prompt repeated restores all 4,132 tokens
+  from RAM in 0.6 ms with 0 tokens prefilled.
+
+---
+
+## 10. Memory planner
+
+`tools/memory_budget.py` computes, before anything is loaded, the device-fixed
+and host-fixed allocations from the real GGUF metadata and live host memory,
+then applies two independent ceilings:
+
+```
+host_room = MemAvailable - host_fixed - headroom
+gtt_room  = gtt_total - foreign_gtt - device_fixed - gtt_reserve
+cache     = max(0, min(host_room, gtt_room))     # then the profile cap
+```
+
+`start.sh` runs it through `tools/preflight.py`, prints every allocation and
+the resolved cache, and passes `--expert-cache-bytes` to the engine. The
+engine re-checks the value; a stale preflight cannot overcommit silently.
+Formulas, profiles and the measured result are in
+[MEMORY-BUDGET.md](MEMORY-BUDGET.md).
+
+---
+
+## 11. Vision
+
+The BF16 `deepseek41v` tower (927 MiB, 298 tensors) runs only when an image is
+present. `PrepareImagePrompt` calls `EnsureVisionUploaded`, which hashes and
+uploads the tower under `std::call_once` on the first image request (patch
+0006). Images are padded to patch/aligner multiples, encoded, merged 3x3,
+projected to the 5120-wide language embedding and spliced at the
+`<｜deepseek_image｜>` span (token 129264). Text-only sessions never pay for the
+tower, and `VISION_ENABLED=0` removes the path entirely.
+
+---
+
+## 12. Lifecycle and ownership
+
+`start.sh` writes `run/deepriver.pid` and `run/deepriver.process.json` (pid,
+`/proc` start time, binary, host/port, log path) and logs to
+`logs/deepriver-<stamp>.log` with `logs/deepriver.log` as a symlink. `stop.sh`
+validates pid, start time and recorded binary before signalling, gives the
+engine time to flush prompt-cache writes and release GPU memory, and escalates
+to SIGKILL only against the verified process. Neither script touches another
+process, and the preflight refuses to start beside another GPU workload unless
+`--allow-coexist` is explicit.
