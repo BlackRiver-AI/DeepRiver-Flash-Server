@@ -22,6 +22,9 @@ a workflow or a number; **low** = cosmetic or bounded.
 | DR-10 | The wide prefill rows hold about 1.37 GiB (1,468,071,936 B) for up to 30 minutes | low | open, by design |
 | DR-11 | No thermal or power data | low | open, not measured |
 | DR-12 | A second GPU workload collapses the expert cache | medium | open, gated by preflight |
+| DR-13 | A wide-batch attention path would skip the adapter's attention delta | low | **fixed**, guarded by `lora_wants_attn` |
+| DR-14 | Adapter and MXFP8 validation covers a fixed task battery, not a corpus | medium | open, measured |
+| DR-15 | Decode throughput varies by about +-3 t/s run to run and tracks draft acceptance | low | open, measured |
 
 ---
 
@@ -275,3 +278,43 @@ launcher never stops or reconfigures the other process.
 | `expert cache total` only appears at shutdown | The summary is written when the store closes; `/metrics` has no live family for it |
 | Load prints `expert seed …` before `load_completed` | The seed runs before the loader finishes; it is part of load time |
 | `stop.sh` refuses to kill a pid | The identity check failed; the printed command line belongs to another process |
+
+---
+
+## DR-13 — A wide-batch attention path would skip the adapter's attention delta
+
+**Was.** When the attention output projections had an FP16 type and the batch
+was wider than `decode_rows`, the decoder took the FP16 output branch, which
+cannot apply a dense delta, so the attention site was skipped in prefill and
+applied in decode.
+
+**Fixed.** `attention_oa_half()` and the `o_half` shortcut now return false when
+an attention site is pending (`lora_wants_attn`), so the path that applies the
+delta is always chosen. This checkpoint's `attn_output_a`/`_b` are Q5_K, so its
+behaviour is unchanged; the guard is there so a future backbone cannot silently
+skip the class.
+
+## DR-14 — Adapter and MXFP8 validation coverage
+
+**Property.** Native-adapter inference is validated on six prompts (coding,
+reasoning, prose, calculus, structured output, constrained instruction) with
+byte-identical speculative and serial output across three processes, and the
+MXFP8 Engram table on the same six. Neither has been run through the benchmark
+corpus or a scored quality comparison.
+
+**Consequence.** The features are usable and the arithmetic is verified, but
+"validated" here means "no divergence on a fixed task battery", not "qualified on
+a representative workload". `docs/VALIDATION.md` lists every task and
+`reports/v03-lora-status.md` and `reports/v03-mxfp8-engram.md` state which prompts
+were used.
+
+## DR-15 — Decode throughput moves run to run
+
+**Property.** Five consecutive 256-token generations on one prompt give 13.5 to
+19.7 tok/s on an otherwise idle machine. The spread tracks speculative
+acceptance (214/358 against 135/280 between two profiles) rather than the Engram
+table or the adapter.
+
+**Consequence.** Single-request decode figures are not comparable. Report
+medians with ranges, as `docs/BENCHMARKS.md` now does, and do not read a 2 t/s
+difference between two runs as an effect.

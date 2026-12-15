@@ -1,0 +1,53 @@
+{
+  "schema": "deepriver-model-profiles-v1",
+  "comment": [
+    "The four DeepRiver profiles share one backbone and differ only in which",
+    "Engram table they stream and whether an adapter is applied. Nothing here",
+    "names a file: the launcher resolves engram=external to ENGRAM_PATH and",
+    "adapter=<id> to ADAPTER_<ID>_PATH, both of which the site configuration",
+    "sets or the launcher derives from the checkpoint layout.",
+    "'validated' states what has actually been measured, not what is intended."
+  ],
+  "profiles": [
+    {
+      "id": "flash",
+      "name": "DeepRiver-V4.1-Flash",
+      "alias": "blackriver-deepriver-flash-1214",
+      "engram": "embedded",
+      "adapter": "none",
+      "speculative": true,
+      "validated": "default path, six-prompt equivalence with serial decode",
+      "notes": "The shipped configuration: the checkpoint's own IQ4_NL table."
+    },
+    {
+      "id": "flash-uncensored",
+      "name": "DeepRiver-V4.1-Flash-Uncensored",
+      "alias": "blackriver-deepriver-flash-1214",
+      "engram": "embedded",
+      "adapter": "uncensored",
+      "speculative": true,
+      "validated": "speculative equals serial on six prompts across three processes",
+      "notes": "IQ4_NL Engram plus the rank-1 AtomicChat adapter at strength 1."
+    },
+    {
+      "id": "high",
+      "name": "DeepRiver-V4.1-Flash-High",
+      "alias": "blackriver-deepriver-flash-1214",
+      "engram": "external",
+      "adapter": "none",
+      "speculative": true,
+      "validated": "six prompts executed; 2x cold prefill cost measured",
+      "notes": "The external MXFP8 Engram table. Same backbone, no adapter."
+    },
+    {
+      "id": "high-uncensored",
+      "name": "DeepRiver-V4.1-Flash-High-Uncensored",
+      "alias": "blackriver-deepriver-flash-1214",
+      "engram": "external",
+      "adapter": "uncensored",
+      "speculative": true,
+      "validated": "each part validated separately; the combination has not been run as a suite",
+      "notes": "MXFP8 Engram plus the adapter. Both features act on different tensors."
+    }
+  ]
+}

@@ -1,0 +1,91 @@
+{
+ "schema": "deepriver-evidence-v1",
+ "date": "2026-12-15",
+ "machine": "Ryzen AI MAX+ PRO 395 / Radeon 8060S gfx1151 / 128 GB unified",
+ "binary": "sha256 prefix d190302b (15-patch development tree)",
+ "model": "DeepSeek-V4.1-Flash-1214 IQ2_XXS, 384 experts, 1M context",
+ "notes": [
+  "Greedy decoding (temperature 0), thinking disabled, max_tokens 96-128.",
+  "Disk and RAM prompt tiers disabled: CACHE_DISK_BYTES=1048576, CACHE_RAM_BYTES=0.",
+  "A zero disk budget is rejected by the scheduler, so the smallest accepted",
+  "budget is used; it retains nothing (a checkpoint is ~24 MB).",
+  "Byte comparison is of the emitted token text."
+ ],
+ "adapter": {
+  "file": "AtomicChat rank-1 abliteration adapter",
+  "bytes": 459721984,
+  "device_bytes": 459704832,
+  "sites": 122,
+  "identity": "69a54ef2780b8b5c",
+  "strength": 1.0
+ },
+ "equivalence": {
+  "prompts": [
+   "code",
+   "reasoning",
+   "prose",
+   "calculus",
+   "structured",
+   "instruction"
+  ],
+  "no_adapter_spec_vs_serial": "identical on 6/6",
+  "adapter_inert_all_sites_disabled_vs_no_adapter": "identical on 6/6",
+  "adapter_before_fix_spec_vs_serial": "identical on code, reasoning, structured; differs on prose, calculus, instruction",
+  "adapter_after_fix_spec_vs_serial": "identical on 6/6",
+  "adapter_after_fix_process_repeat": "three separate speculative processes byte-identical",
+  "adapter_after_fix_adapter_vs_no_adapter": "differs on 4/6 (adapter applied)",
+  "site_mask_bisect_before_fix": {
+   "14_shared_down_routed_down_engram": "identical on code, structured only",
+   "13_attention_shared_down_engram": "identical on 6/6",
+   "11_attention_routed_down_engram": "identical on code, structured only",
+   "7_attention_routed_down_shared_down": "identical on code, structured only"
+  }
+ },
+ "engram": {
+  "embedded": {
+   "type": 20,
+   "name": "IQ4_NL",
+   "row_bytes": 144,
+   "file_bytes": 110595290592
+  },
+  "external": {
+   "type": 43,
+   "name": "MXFP8",
+   "row_bytes": 264,
+   "file_bytes": 202758032592,
+   "sha256": "74c016d8a6e0a60c42691bf811750b8de39001e46262bd93334d692270ebbb80",
+   "publisher_lfs_sha256_match": true
+  },
+  "table_analysis_over_3200000_values": {
+   "within_10pct_of_iq4_nl_lattice": 0.542,
+   "within_25pct": 0.821,
+   "inside_iq4_nl_codebook_gap": 0.146,
+   "sign_agreement": 0.967,
+   "relative_rms_difference": 0.076,
+   "mxfp8_zeros": 28,
+   "iq4_nl_zeros": 0
+  },
+  "cold_prefill_2173_tokens_ms": {
+   "iq4_nl": 220,
+   "mxfp8": 443
+  },
+  "decode_median_tps": {
+   "iq4_nl": 16.54,
+   "mxfp8": 16.19
+  },
+  "decode_spread_tps": {
+   "iq4_nl": [
+    12.48,
+    17.75
+   ],
+   "mxfp8": [
+    12.88,
+    17.24
+   ]
+  }
+ },
+ "profiles": {
+  "table": "config/model-profiles.json",
+  "verified": "high-uncensored served both names, external table at 264 B rows, adapter active at 122 sites, inference answered"
+ }
+}

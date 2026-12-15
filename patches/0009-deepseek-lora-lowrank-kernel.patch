@@ -1,0 +1,438 @@
+diff -ruN a/src/models/deepseek41flash/extension.cmake b/src/models/deepseek41flash/extension.cmake
+--- a/src/models/deepseek41flash/extension.cmake	2026-12-15 08:58:56.699410153 +0000
++++ b/src/models/deepseek41flash/extension.cmake	2026-12-15 08:58:56.811958396 +0000
+@@ -92,6 +92,7 @@
+     SOURCES
+       kernels/rocm/backend.hip.cpp
+       kernels/rocm/ds41_expert_gemv.hip.cpp
++      kernels/rocm/ds41_lora.hip.cpp
+       kernels/rocm/ds41_gemv.hip.cpp
+       kernels/rocm/ds41_v41.hip.cpp
+       vision/encoder.hip
+@@ -183,6 +184,8 @@
+   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+ _deepseek41flash_test(checkpoint_size "cpu;cache"
+   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
++_deepseek41flash_test(lora_apply "hip;gpu;lora"
++  LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+ _deepseek41flash_test(lora_adapter "cpu;gguf;lora"
+   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+ _deepseek41flash_test(expert_verify_bench "hip;gpu;rdna35;kernel"
+diff -ruN a/src/models/deepseek41flash/extension.json b/src/models/deepseek41flash/extension.json
+--- a/src/models/deepseek41flash/extension.json	2026-12-15 08:58:56.699450288 +0000
++++ b/src/models/deepseek41flash/extension.json	2026-12-15 08:58:56.812444292 +0000
+@@ -268,6 +268,13 @@
+         "testing"
+       ],
+       "role": "test"
++    },
++    "deepseek41flash_lora_apply_test": {
++      "requires": [
++        "testing",
++        "hip"
++      ],
++      "role": "test"
+     }
+   },
+   "licenses": [
+diff -ruN a/src/models/deepseek41flash/kernels/rocm/ds41_lora.h b/src/models/deepseek41flash/kernels/rocm/ds41_lora.h
+--- a/src/models/deepseek41flash/kernels/rocm/ds41_lora.h	1970-01-01 00:00:00.000000000 +0000
++++ b/src/models/deepseek41flash/kernels/rocm/ds41_lora.h	2026-12-15 08:58:56.808931471 +0000
+@@ -0,0 +1,29 @@
++#ifndef GUFO_MODELS_DEEPSEEK_V41_FLASH_KERNELS_ROCM_DS41_LORA_H_
++#define GUFO_MODELS_DEEPSEEK_V41_FLASH_KERNELS_ROCM_DS41_LORA_H_
++
++#include <cstdint>
++
++/* Native low-rank adapter application: y[n] += scale * B (A x).
++ *
++ * A GGUF adapter stores, per target, `lora_a` with GGUF dims [k, r] and
++ * `lora_b` with [r, n], both F32 and row-major with the first dim fastest:
++ * a is r rows of k floats, b is n rows of r floats. That is the conventional
++ * delta = B @ A for a base weight [k, n] = [ne0, ne1].
++ *
++ * The arithmetic is fixed and matches the reference below exactly:
++ *
++ *   t[i]   = sum_j a[i * k + j] * x[j]        (sequential j, FP32)
++ *   y[m]  += scale * (sum_i b[m * r + i] * t[i])   (sequential i, FP32 FMA)
++ *
++ * One thread per i for t and one per m for y, both in increasing order, so the
++ * result is bit-identical to a single-threaded CPU loop with the same order.
++ * `t` is caller-owned device scratch of at least `rank` floats, which lets the
++ * caller reuse it across layers instead of allocating per site.
++ *
++ * Returns 0 on success. No synchronization: the launches queue on the current
++ * stream, and any error is returned by the launch check. */
++int ds41_lora_apply(int rank, const float* a, const float* b, float scale,
++                    const float* x, float* y, uint32_t n, uint32_t k,
++                    float* t);
++
++#endif  // GUFO_MODELS_DEEPSEEK_V41_FLASH_KERNELS_ROCM_DS41_LORA_H_
+diff -ruN a/src/models/deepseek41flash/kernels/rocm/ds41_lora.hip.cpp b/src/models/deepseek41flash/kernels/rocm/ds41_lora.hip.cpp
+--- a/src/models/deepseek41flash/kernels/rocm/ds41_lora.hip.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/src/models/deepseek41flash/kernels/rocm/ds41_lora.hip.cpp	2026-12-15 08:58:56.809619328 +0000
+@@ -0,0 +1,73 @@
++/* Native low-rank adapter kernel.
++ *
++ * y[n] += scale * B (A x), with the layout and the exact accumulation order
++ * documented in ds41_lora.h. Two launches, no synchronization: the projection
++ * reduction, then the output update. For the ranks adapters actually carry
++ * (rank 1 is typical) the first launch is a handful of threads and the second
++ * is one thread per output row.
++ */
++#include "ds41_lora.h"
++
++#include <hip/hip_runtime.h>
++
++#include <cstdio>
++
++namespace {
++
++/* Sequential over k, one thread per rank slice, so t[i] is exactly a CPU
++ * loop's sum in increasing j with the same FP32 rounding. */
++__global__ void lora_project_kernel(const float* __restrict__ a,
++                                    const float* __restrict__ x, float* t,
++                                    uint32_t rank, uint32_t k) {
++  const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
++  if (i >= rank)
++    return;
++  const float* row = a + (uint64_t)i * k;
++  float acc = 0.0f;
++  for (uint32_t j = 0; j < k; ++j) {
++#pragma clang fp reassociate(off)
++    acc = __builtin_fmaf(row[j], x[j], acc);
++  }
++  t[i] = acc;
++}
++
++/* Sequential over rank, one thread per output row. */
++__global__ void lora_expand_kernel(const float* __restrict__ b,
++                                   const float* __restrict__ t, float scale,
++                                   float* __restrict__ y, uint32_t n,
++                                   uint32_t rank) {
++  const uint32_t m = blockIdx.x * blockDim.x + threadIdx.x;
++  if (m >= n)
++    return;
++  const float* row = b + (uint64_t)m * rank;
++  float acc = 0.0f;
++  for (uint32_t i = 0; i < rank; ++i) {
++#pragma clang fp reassociate(off)
++    acc = __builtin_fmaf(row[i], t[i], acc);
++  }
++  y[m] = __builtin_fmaf(scale, acc, y[m]);
++}
++
++}  // namespace
++
++int ds41_lora_apply(int rank, const float* a, const float* b, float scale,
++                    const float* x, float* y, uint32_t n, uint32_t k,
++                    float* t) {
++  if (rank <= 0 || rank > 256 || !a || !b || !x || !y || !t || n == 0 ||
++      k == 0)
++    return 1;
++  constexpr uint32_t kThreads = 256;
++  lora_project_kernel<<<(rank + kThreads - 1) / kThreads, kThreads>>>(
++      a, x, t, (uint32_t)rank, k);
++  if (hipGetLastError() != hipSuccess)
++    return 1;
++  lora_expand_kernel<<<(n + kThreads - 1) / kThreads, kThreads>>>(
++      b, t, scale, y, n, (uint32_t)rank);
++  const hipError_t err = hipGetLastError();
++  if (err != hipSuccess) {
++    std::fprintf(stderr, "ds41: lora low-rank launch failed: %s\n",
++                 hipGetErrorString(err));
++    return 1;
++  }
++  return 0;
++}
+diff -ruN a/src/models/deepseek41flash/runtime/lora_adapter.cpp b/src/models/deepseek41flash/runtime/lora_adapter.cpp
+--- a/src/models/deepseek41flash/runtime/lora_adapter.cpp	2026-12-15 08:58:56.699504551 +0000
++++ b/src/models/deepseek41flash/runtime/lora_adapter.cpp	2026-12-15 08:58:56.811461259 +0000
+@@ -8,6 +8,7 @@
+ #include "lora_adapter.h"
+ 
+ #include <cstdio>
++#include <cmath>
+ #include <cstring>
+ #include <string>
+ 
+@@ -144,8 +145,10 @@
+     uint64_t a_k = 0, b_n = 0, experts = 0;
+     uint32_t rank_a = 0, rank_b = 0;
+   };
+-  static Seen seen[DS41_MAX_LAYER][sizeof(kTargets) / sizeof(kTargets[0])];
+-  std::memset(seen, 0, sizeof seen);
++  /* Invocation-local: a static table would carry one adapter's sites into the
++   * next probe and is not safe for concurrent loads. 40 x 4 x 40 B is 6 KiB. */
++  Seen seen[DS41_MAX_LAYER][sizeof(kTargets) / sizeof(kTargets[0])] = {};
++  uint32_t first_rank = 0;
+ 
+   for (uint64_t i = 0; i < adapter.n_tensors; ++i) {
+     const ds41_tensor& t = adapter.tensors[i];
+@@ -153,8 +156,22 @@
+     uint32_t layer = 0;
+     std::string target;
+     bool is_a = false;
+-    if (!SplitName(tensor_name, &layer, &target, &is_a))
++    if (!SplitName(tensor_name, &layer, &target, &is_a)) {
++      /* A tensor that is not an adapter half is still reported: an adapter may
++       * carry embeddings, biases or formats this engine would silently drop. */
++      if (tensor_name.find(".lora_") != std::string::npos) {
++        ++report->unknown_target;
++        Fail(report, "adapter carries a tensor this engine cannot apply");
++      } else {
++        ++report->ignored;
++      }
++      continue;
++    }
++    if (t.type != 0) {  // F32
++      ++report->non_f32;
++      Fail(report, "adapter tensor is not F32");
+       continue;
++    }
+     const int which = TargetIndex(target);
+     if (which < 0) {
+       ++report->unknown_target;
+@@ -182,6 +199,11 @@
+       continue;
+     }
+     Seen& s = seen[layer][(size_t)which];
++    if ((is_a && s.has_a) || (!is_a && s.has_b)) {
++      ++report->duplicates;
++      Fail(report, "adapter gives the same low-rank half twice");
++      continue;
++    }
+     const uint64_t pair_rank = is_a ? t.dim[1] : t.dim[0];
+     const uint64_t pair_experts = per_expert ? t.dim[2] : 0;
+     if (is_a) {
+@@ -214,6 +236,18 @@
+         ++report->unpaired;
+         continue;
+       }
++      if (s.rank_a != s.rank_b) {
++        ++report->rank_mismatch;
++        Fail(report, "the two halves of a site disagree on rank");
++        continue;
++      }
++      if (first_rank == 0)
++        first_rank = s.rank_a;
++      else if (s.rank_a != first_rank) {
++        ++report->rank_mismatch;
++        Fail(report, "adapter mixes ranks across sites");
++        continue;
++      }
+       ++report->pairs;
+       if (i == 0)
+         ++report->by_target.attn_output_b;
+@@ -229,9 +263,12 @@
+   }
+   report->sites = report->pairs;
+   report->scale = report->rank ? report->alpha / (float)report->rank : 0.0f;
++  if (!std::isfinite(report->alpha) || !std::isfinite(report->scale))
++    Fail(report, "adapter alpha or scale is not finite");
+   report->compatible = report->problem[0] == '\0' && report->pairs > 0 &&
+                        report->rank > 0 && report->rank_mismatch == 0 &&
+                        report->shape_mismatch == 0 && report->unpaired == 0 &&
++                       report->duplicates == 0 && report->non_f32 == 0 &&
+                        report->unknown_target == 0;
+   if (!report->compatible && report->problem[0] == '\0')
+     Fail(report, "adapter has no usable low-rank pairs");
+diff -ruN a/src/models/deepseek41flash/runtime/lora_adapter.h b/src/models/deepseek41flash/runtime/lora_adapter.h
+--- a/src/models/deepseek41flash/runtime/lora_adapter.h	2026-12-15 08:58:56.699533605 +0000
++++ b/src/models/deepseek41flash/runtime/lora_adapter.h	2026-12-15 08:58:56.810888940 +0000
+@@ -38,10 +38,13 @@
+   uint32_t sites = 0;        // distinct base tensors targeted
+   uint32_t experts = 0;      // experts per per-expert site (0 when dense)
+   uint32_t tensors = 0;      // every tensor in the file
+-  uint32_t rank_mismatch = 0;
++  uint32_t rank_mismatch = 0;   // halves disagree, or sites disagree
+   uint32_t shape_mismatch = 0;
+-  uint32_t unpaired = 0;
+-  uint32_t unknown_target = 0;
++  uint32_t unpaired = 0;        // a half without its partner
++  uint32_t duplicates = 0;      // the same half given twice
++  uint32_t non_f32 = 0;         // adapter tensor that is not F32
++  uint32_t unknown_target = 0;  // a lora tensor this engine cannot bind
++  uint32_t ignored = 0;         // a tensor that is not a lora half at all
+   ds41_lora_counts by_target;
+   /* First problem found, for a message a user can act on. */
+   char problem[512] = {};
+diff -ruN a/src/models/deepseek41flash/tests/lora_apply_test.cpp b/src/models/deepseek41flash/tests/lora_apply_test.cpp
+--- a/src/models/deepseek41flash/tests/lora_apply_test.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/src/models/deepseek41flash/tests/lora_apply_test.cpp	2026-12-15 08:58:56.810167120 +0000
+@@ -0,0 +1,175 @@
++// Native low-rank adapter kernel against an independent CPU reference.
++//
++// The reference is the documented accumulation order written once, in scalar
++// C++: t[i] = sum_j a[i][j] * x[j] over increasing j, then
++// y[m] += scale * sum_i b[m][i] * t[i] over increasing i. The device result
++// must match it bit for bit, so this is a 0-ULP test rather than a tolerance
++// test. Shapes cover the site geometries the adapter targets: the attention
++// output projection, the shared down projection and the Engram KV projection,
++// at rank 1 and at higher ranks.
++
++#include <hip/hip_runtime.h>
++
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <random>
++#include <vector>
++
++#include "ds41_lora.h"
++
++namespace {
++
++struct Case {
++  const char* name;
++  uint32_t n;  // output rows (base ne1)
++  uint32_t k;  // input width (base ne0)
++};
++
++constexpr Case kCases[] = {
++    {"attn_output_b", 5120, 8192},
++    {"ffn_down_shexp", 5120, 2304},
++    {"engram_kv", 25600, 6144},
++    {"small odd", 37, 19},
++};
++
++std::vector<float> CpuReference(const std::vector<float>& a,
++                                const std::vector<float>& b, float scale,
++                                const std::vector<float>& x,
++                                const std::vector<float>& y0, uint32_t n,
++                                uint32_t k, uint32_t rank) {
++  std::vector<float> t(rank, 0.0f);
++  for (uint32_t i = 0; i < rank; ++i) {
++    float acc = 0.0f;
++    for (uint32_t j = 0; j < k; ++j)
++      acc = std::fma(a[(size_t)i * k + j], x[j], acc);
++    t[i] = acc;
++  }
++  std::vector<float> y = y0;
++  for (uint32_t m = 0; m < n; ++m) {
++    float acc = 0.0f;
++    for (uint32_t i = 0; i < rank; ++i)
++      acc = std::fma(b[(size_t)m * rank + i], t[i], acc);
++    y[m] = std::fma(scale, acc, y[m]);
++  }
++  return y;
++}
++
++bool RunCase(const Case& c, uint32_t rank, std::mt19937& rng) {
++  std::normal_distribution<float> normal;
++  std::vector<float> a((size_t)rank * c.k), b((size_t)c.n * rank),
++      x(c.k), y0(c.n);
++  for (auto& v : a)
++    v = normal(rng);
++  for (auto& v : b)
++    v = normal(rng);
++  for (auto& v : x)
++    v = normal(rng);
++  for (auto& v : y0)
++    v = normal(rng);
++  const float scale = 1.0f / (float)rank;
++
++  auto* da = static_cast<float*>(nullptr);
++  auto* db = static_cast<float*>(nullptr);
++  auto* dx = static_cast<float*>(nullptr);
++  auto* dy = static_cast<float*>(nullptr);
++  auto* dt = static_cast<float*>(nullptr);
++  const bool alloc = hipMalloc(&da, sizeof(float) * a.size()) == hipSuccess &&
++                     hipMalloc(&db, sizeof(float) * b.size()) == hipSuccess &&
++                     hipMalloc(&dx, sizeof(float) * x.size()) == hipSuccess &&
++                     hipMalloc(&dy, sizeof(float) * y0.size()) == hipSuccess &&
++                     hipMalloc(&dt, sizeof(float) * rank) == hipSuccess;
++  bool ok = alloc;
++  if (alloc) {
++    (void)hipMemcpy(da, a.data(), sizeof(float) * a.size(),
++                    hipMemcpyHostToDevice);
++    (void)hipMemcpy(db, b.data(), sizeof(float) * b.size(),
++                    hipMemcpyHostToDevice);
++    (void)hipMemcpy(dx, x.data(), sizeof(float) * x.size(),
++                    hipMemcpyHostToDevice);
++    (void)hipMemcpy(dy, y0.data(), sizeof(float) * y0.size(),
++                    hipMemcpyHostToDevice);
++    ok = ds41_lora_apply((int)rank, da, db, scale, dx, dy, c.n, c.k, dt) == 0;
++    std::vector<float> got(c.n);
++    (void)hipMemcpy(got.data(), dy, sizeof(float) * c.n,
++                    hipMemcpyDeviceToHost);
++    const auto want = CpuReference(a, b, scale, x, y0, c.n, c.k, rank);
++    ok = ok && std::memcmp(got.data(), want.data(), sizeof(float) * c.n) == 0;
++    if (!ok) {
++      size_t bad = 0;
++      for (size_t i = 0; i < c.n; ++i)
++        if (got[i] != want[i])
++          ++bad;
++      std::printf("  %-16s rank %u: %zu of %u rows differ\n", c.name, rank,
++                  bad, c.n);
++    }
++  }
++  (void)hipFree(da);
++  (void)hipFree(db);
++  (void)hipFree(dx);
++  (void)hipFree(dy);
++  (void)hipFree(dt);
++  std::printf("  %-16s n=%u k=%u rank=%u %s\n", c.name, c.n, c.k, rank,
++              ok ? "exact" : "DIFF");
++  return ok;
++}
++
++/* A zero scale must leave y untouched: fma(0, acc, y) == y for finite acc. */
++bool ZeroScaleCase() {
++  const uint32_t n = 512, k = 2304, rank = 1;
++  std::vector<float> a(k, 1.0f), b(n, 1.0f), x(k, 0.5f), y(n, 1.25f);
++  float* da = nullptr;
++  float* db = nullptr;
++  float* dx = nullptr;
++  float* dy = nullptr;
++  float* dt = nullptr;
++  bool ok = hipMalloc(&da, sizeof(float) * a.size()) == hipSuccess &&
++            hipMalloc(&db, sizeof(float) * b.size()) == hipSuccess &&
++            hipMalloc(&dx, sizeof(float) * x.size()) == hipSuccess &&
++            hipMalloc(&dy, sizeof(float) * y.size()) == hipSuccess &&
++            hipMalloc(&dt, sizeof(float) * rank) == hipSuccess;
++  if (ok) {
++    (void)hipMemcpy(da, a.data(), sizeof(float) * a.size(), hipMemcpyHostToDevice);
++    (void)hipMemcpy(db, b.data(), sizeof(float) * b.size(), hipMemcpyHostToDevice);
++    (void)hipMemcpy(dx, x.data(), sizeof(float) * x.size(), hipMemcpyHostToDevice);
++    (void)hipMemcpy(dy, y.data(), sizeof(float) * y.size(), hipMemcpyHostToDevice);
++    ok = ds41_lora_apply(1, da, db, 0.0f, dx, dy, n, k, dt) == 0;
++    std::vector<float> got(n);
++    (void)hipMemcpy(got.data(), dy, sizeof(float) * n, hipMemcpyDeviceToHost);
++    ok = ok && std::memcmp(got.data(), y.data(), sizeof(float) * n) == 0;
++  }
++  (void)hipFree(da);
++  (void)hipFree(db);
++  (void)hipFree(dx);
++  (void)hipFree(dy);
++  (void)hipFree(dt);
++  std::printf("  zero scale leaves y unchanged  %s\n", ok ? "exact" : "DIFF");
++  return ok;
++}
++
++bool RejectCase() {
++  float dummy[4] = {};
++  const bool ok = ds41_lora_apply(0, dummy, dummy, 1.0f, dummy, dummy, 1, 1,
++                                  dummy) != 0;
++  std::printf("  rank 0 rejected                %s\n", ok ? "ok" : "FAIL");
++  return ok;
++}
++
++}  // namespace
++
++int main() {
++  int devices = 0;
++  if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
++    std::printf("no HIP device\n");
++    return 77;
++  }
++  std::mt19937 rng(1214);
++  bool ok = ZeroScaleCase();
++  ok = RejectCase() && ok;
++  for (const Case& c : kCases)
++    for (const uint32_t rank : {1u, 2u, 4u})
++      ok = RunCase(c, rank, rng) && ok;
++  std::printf("%s\n", ok ? "PASS" : "FAIL");
++  return ok ? 0 : 1;
++}

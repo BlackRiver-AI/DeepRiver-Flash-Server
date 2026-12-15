@@ -101,6 +101,32 @@ Preflight gates, in order, with their exit codes:
 | 6 | ComfyUI or > `COEXIST_GTT_LIMIT_GIB` of foreign GPU memory, without `--allow-coexist` |
 | 7 | binary missing or unresolved shared libraries |
 
+### Model profiles
+
+Four published names share one backbone and differ only in which Engram table
+is streamed and whether an adapter is applied. Both are startup-time choices,
+so a profile never duplicates a weight or reloads the backbone.
+
+```
+./start.sh --list-profiles            # id, engram, adapter, availability
+./start.sh --profile high-uncensored --yes --wait
+```
+
+| id | name | Engram | adapter |
+| --- | --- | --- | --- |
+| `flash` | DeepRiver-V4.1-Flash | embedded IQ4_NL | none |
+| `flash-uncensored` | DeepRiver-V4.1-Flash-Uncensored | embedded IQ4_NL | AtomicChat rank 1 |
+| `high` | DeepRiver-V4.1-Flash-High | external MXFP8 | none |
+| `high-uncensored` | DeepRiver-V4.1-Flash-High-Uncensored | external MXFP8 | AtomicChat rank 1 |
+
+The profile name is the primary served identifier and
+`blackriver-deepriver-flash-1214` stays a working alias for existing clients.
+The table lives in `config/model-profiles.json` and names no file: the launcher
+resolves `external` to `ENGRAM_MXFP8_PATH` (or the table published beside the
+checkpoint) and the adapter to `ADAPTER_UNCENSORED_PATH` (or `lora/` inside the
+build directory), and refuses to start with an actionable message when a
+required file is missing. Nothing falls back to a different profile.
+
 The script never starts a second instance: a live pid in `run/deepriver.pid` is
 refused after its command line is checked. It writes
 `logs/deepriver-<stamp>.log` (symlinked as `logs/deepriver.log`),

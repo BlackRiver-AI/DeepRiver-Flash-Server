@@ -22,6 +22,8 @@ ASSUME_YES=0
 WAIT_READY=0
 PRINT_ONLY=0
 ALLOW_COEXIST_CLI=0
+PROFILE_ID=""
+LIST_PROFILES=0
 
 usage() {
   sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -34,6 +36,8 @@ Options:
   --print-config     Print the effective configuration and exit.
   --allow-coexist    Allow launching beside ComfyUI/other GPU workloads.
   --config PATH      Use another configuration file.
+  --profile ID       Start one of config/model-profiles.json's profiles.
+  --list-profiles    Print the profile table with availability and exit.
   -h, --help         This text.
 EOF
 }
@@ -46,6 +50,8 @@ while [[ $# -gt 0 ]]; do
     --print-config) PRINT_ONLY=1; DRY_RUN=1 ;;
     --allow-coexist) ALLOW_COEXIST_CLI=1 ;;
     --config) CONFIG_FILE="${2:?--config needs a path}"; shift ;;
+    --profile) PROFILE_ID="${2:?--profile needs an id}"; shift ;;
+    --list-profiles) LIST_PROFILES=1; DRY_RUN=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "start.sh: unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -96,6 +102,7 @@ fi
 : "${HOST:=127.0.0.1}"
 : "${PORT:=8091}"
 : "${SERVED_MODEL_NAME:=blackriver-deepriver-flash-1214}"
+: "${SERVED_MODEL_ALIAS:=}"
 : "${CONTEXT:=32768}"
 : "${SESSIONS:=1}"
 : "${MEMORY_PROFILE:=safe}"
@@ -104,7 +111,14 @@ fi
 : "${ALLOW_COEXIST:=0}"
 : "${DSPARK_ENABLED:=0}"
 : "${VISION_ENABLED:=0}"
-: "${CACHE_DISK:=$PROJECT_DIR/cache}"
+# A prompt-cache directory that is explicitly empty or one of off/none/no/0
+# disables the disk tier. Written as ${VAR-default} so an empty value survives:
+# with ${VAR:-default} an explicit "off" could only be expressed as a directory
+# named off, which used to create and use a real cache.
+: "${CACHE_DISK-$PROJECT_DIR/cache}"
+case "${CACHE_DISK}" in
+  off|none|no|0) CACHE_DISK="" ;;
+esac
 : "${CACHE_RAM_BYTES:=}"
 : "${CACHE_DISK_BYTES:=}"
 : "${LOG_PROGRESS:=0}"
@@ -120,6 +134,108 @@ fi
 : "${PREFILL_BATCH:=2048}"
 
 if [[ "$ALLOW_COEXIST_CLI" == 1 ]]; then ALLOW_COEXIST=1; fi
+# --- model profiles --------------------------------------------------------
+# One backbone, four published names. A profile only decides which Engram table
+# is streamed and whether an adapter is applied; both are startup-time choices,
+# so nothing is duplicated and the backbone is never reloaded for a profile
+# change. Everything a profile needs is resolved and verified here, before the
+# server is launched, so an unavailable profile fails loudly instead of serving
+# a different one.
+PROFILES_FILE="$PROJECT_DIR/config/model-profiles.json"
+profile_field() {
+  "$PYTHON3" - "$PROFILES_FILE" "$1" "$2" <<'PYEOF'
+import json, sys
+path, ident, key = sys.argv[1:4]
+doc = json.load(open(path))
+for p in doc["profiles"]:
+    if p["id"] == ident:
+        v = p.get(key)
+        print("" if v is None else (str(v).lower() if isinstance(v, bool) else v))
+        raise SystemExit(0)
+raise SystemExit(3)
+PYEOF
+}
+profile_path() {
+  # engram|adapter -> path, from the site configuration or the checkpoint layout.
+  local kind="$1" root="${MODEL_ROOT:-}" p=""
+  if [[ "$kind" == engram ]]; then
+    p="${ENGRAM_MXFP8_PATH:-}"
+    if [[ -z "$p" && -n "$root" ]]; then
+      p="$(dirname -- "$(dirname -- "$root")")/DeepSeek-V4.1-Flash-1214-engram-MXFP8/DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file"
+    fi
+  else
+    p="${ADAPTER_UNCENSORED_PATH:-}"
+    if [[ -z "$p" && -n "$root" ]]; then
+      p="$(dirname -- "$root")/lora/DeepSeek-V4.1-Flash-1214-Uncensored-LoRA.gguf"
+    fi
+  fi
+  printf '%s' "$p"
+}
+print_profiles() {
+  "$PYTHON3" - "$PROFILES_FILE" "$(profile_path engram)" "$(profile_path adapter)" <<'PYEOF'
+import json, os, sys
+path, mx, ad = sys.argv[1:4]
+doc = json.load(open(path))
+print(f"{'id':17s} {'engram':9s} {'adapter':11s} {'available':9s} name")
+for p in doc["profiles"]:
+    files = []
+    if p["engram"] == "external":
+        files.append(mx)
+    if p["adapter"] != "none":
+        files.append(ad)
+    missing = [f for f in files if not f or not os.access(f, os.R_OK)]
+    print(f"{p['id']:17s} {p['engram']:9s} {p['adapter']:11s} "
+          f"{'yes' if not missing else 'MISSING':9s} {p['name']}")
+    for f in missing:
+        print(f"{'':17s} needs {f or '<path not set>'}")
+PYEOF
+}
+if [[ "$LIST_PROFILES" == 1 ]]; then
+  print_profiles
+  exit 0
+fi
+if [[ -n "$PROFILE_ID" ]]; then
+  if [[ ! -r "$PROFILES_FILE" ]]; then
+    echo "start.sh: profile table not found: $PROFILES_FILE" >&2; exit 2
+  fi
+  p_name="$(profile_field "$PROFILE_ID" name || true)"
+  if [[ -z "$p_name" ]]; then
+    echo "start.sh: unknown profile '$PROFILE_ID' (see ./start.sh --list-profiles)" >&2
+    exit 2
+  fi
+  p_alias="$(profile_field "$PROFILE_ID" alias || true)"
+  p_engram="$(profile_field "$PROFILE_ID" engram)"
+  p_adapter="$(profile_field "$PROFILE_ID" adapter)"
+  case "$p_engram" in
+    embedded) unset DS41_ENGRAM_PATH ;;
+    external)
+      engram_path="$(profile_path engram)"
+      if [[ ! -r "${engram_path:-/nonexistent}" ]]; then
+        echo "start.sh: profile '$PROFILE_ID' needs the MXFP8 Engram table; set ENGRAM_MXFP8_PATH (looked for: ${engram_path:-<unset>})" >&2
+        exit 2
+      fi
+      export DS41_ENGRAM_PATH="$engram_path" ;;
+    *) echo "start.sh: profile '$PROFILE_ID' has an unknown engram selector '$p_engram'" >&2; exit 2 ;;
+  esac
+  case "$p_adapter" in
+    none) unset DS41_LORA DS41_LORA_SCALE ;;
+    *)
+      adapter_path="$(profile_path adapter)"
+      if [[ ! -r "${adapter_path:-/nonexistent}" ]]; then
+        echo "start.sh: profile '$PROFILE_ID' needs the $p_adapter adapter; set ADAPTER_${p_adapter^^}_PATH (looked for: ${adapter_path:-<unset>})" >&2
+        exit 2
+      fi
+      export DS41_LORA="$adapter_path"
+      : "${DS41_LORA_SCALE:=1}"
+      export DS41_LORA_SCALE ;;
+  esac
+  # The published profile name is primary; the v0.2 identifier stays a working
+  # alias so existing clients keep resolving.
+  SERVED_MODEL_NAME="$p_name"
+  SERVED_MODEL_ALIAS="$p_alias"
+  export DEEPRIVER_PROFILE="$PROFILE_ID"
+fi
+
 
 export DEEPRIVER_CONFIG="$CONFIG_FILE"
 
@@ -224,9 +340,30 @@ fi
 read -r CACHE_BYTES CACHE_GIB < <("$PYTHON3" - "$PRE_JSON" <<'PYEOF'
 import json, sys
 c = json.load(open(sys.argv[1]))["budget"]["expert_cache"]
-print(c["bytes"], f'{c["gib"]:.2f}')
+print(int(c["bytes"]), f'{c["gib"]:.2f}')
 PYEOF
 )
+
+# The adapter is allocated after the expert cache exists, so its bytes come out
+# of the cache rather than out of the system headroom. Scratch and the batch
+# index are a few hundred kilobytes; 8 MiB covers them with margin.
+if [[ -n "${DS41_LORA:-}" ]]; then
+  if [[ ! -r "$DS41_LORA" ]]; then
+    echo "start.sh: DS41_LORA is set but not readable: $DS41_LORA" >&2
+    exit 2
+  fi
+  ADAPTER_BYTES=$(stat -c %s "$DS41_LORA")
+  ADAPTER_RESERVE=$((ADAPTER_BYTES + 8 * 1024 * 1024))
+  if (( ADAPTER_RESERVE >= CACHE_BYTES )); then
+    echo "start.sh: adapter ($ADAPTER_RESERVE B) does not fit beside the cache ($CACHE_BYTES B)" >&2
+    exit 2
+  fi
+  CACHE_BYTES=$((CACHE_BYTES - ADAPTER_RESERVE))
+  CACHE_GIB=$(python3 -c "print(f'{$CACHE_BYTES / 1073741824:.2f}')")
+  say "  adapter           $DS41_LORA"
+  say "  adapter reserve   $((ADAPTER_RESERVE / 1048576)) MiB taken from the expert cache"
+  say "  cache after       $(python3 -c "print(f'{$CACHE_BYTES / 1073741824:.2f}')") GiB"
+fi
 
 print_config() {
   "$PYTHON3" - "$PRE_JSON" "$SERVED_MODEL_NAME" "${CACHE_DISK:-off}" "$THINK" "$REASONING_EFFORT" <<'PYEOF'
@@ -305,9 +442,14 @@ CMD=("$SERVER_BINARY" serve llm
      --log-level "$LOG_LEVEL")
 if [[ "$STREAM_EXPERTS" == 1 ]]; then CMD+=(--stream-experts); fi
 if [[ -n "$CACHE_BYTES" && "$CACHE_BYTES" != 0 ]]; then CMD+=(--expert-cache-bytes "$CACHE_BYTES"); fi
-if [[ -n "$CACHE_DISK" ]]; then CMD+=(--cache-disk "$CACHE_DISK"); fi
+if [[ -n "${SERVED_MODEL_ALIAS:-}" ]]; then
+  CMD+=(--served-model-name "$SERVED_MODEL_ALIAS")
+fi
+if [[ -n "$CACHE_DISK" ]]; then
+  CMD+=(--cache-disk "$CACHE_DISK")
+  if [[ -n "$CACHE_DISK_BYTES" ]]; then CMD+=(--cache-disk-bytes "$CACHE_DISK_BYTES"); fi
+fi
 if [[ -n "$CACHE_RAM_BYTES" ]]; then CMD+=(--cache-ram-bytes "$CACHE_RAM_BYTES"); fi
-if [[ -n "$CACHE_DISK_BYTES" ]]; then CMD+=(--cache-disk-bytes "$CACHE_DISK_BYTES"); fi
 if [[ "$LOG_PROGRESS" == 1 ]]; then CMD+=(--log-progress); fi
 if [[ -n "$THINK" ]]; then CMD+=(--think "$THINK"); fi
 if [[ -n "$REASONING_EFFORT" ]]; then CMD+=(--reasoning-effort "$REASONING_EFFORT"); fi
