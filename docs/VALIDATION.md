@@ -529,6 +529,11 @@ Cache isolation was verified with the disk tier on: a checkpoint written by
 `flash` is restored by `flash` (11.8 MB, `disk_hit=true`) and missed by `high`,
 `flash-uncensored` and `high-uncensored`.
 
+Greedy speculative equivalence was then confirmed on **all four profiles**: six
+prompts each, speculative against serial (`DSPARK_ENABLED=0`), identical on 6/6
+everywhere. That covers the adapter profile and the MXFP8 profile, so neither
+changes the exactness of the verification path.
+
 ---
 
 ## 17. Reproducing the ladder

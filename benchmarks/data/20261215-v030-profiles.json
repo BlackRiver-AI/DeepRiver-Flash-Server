@@ -101,6 +101,14 @@
   "All four profiles score identically on the deterministic battery; the Engram table and the adapter do not change deterministic correctness.",
   "The one arithmetic failure is the same item in all four profiles (a two-rate fill problem), a task-class limitation, not a profile difference.",
   "Decode and prefill are indistinguishable between the two Engram tables within measured variance.",
-  "A 14-item battery saturates on this model, so it cannot rank the tables; ranking needs perplexity or reference logits."
- ]
+  "A 14-item battery saturates on this model, so it cannot rank the tables; ranking needs perplexity or reference logits.",
+  "Greedy speculative equivalence holds on all four profiles, so the adapter profile and the MXFP8 profile do not change the verification path's exactness."
+ ],
+ "greedy_equivalence": {
+  "method": "six prompts, greedy, thinking disabled, disk tier disabled; speculative DSpark against DSPARK_ENABLED=0 on the same profile",
+  "flash": "identical on 6/6 (three separate speculative processes byte-identical)",
+  "flash-uncensored": "identical on 6/6",
+  "high": "identical on 6/6",
+  "high-uncensored": "identical on 6/6"
+ }
 }
