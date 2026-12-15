@@ -33,5 +33,19 @@ jobs:
           test -n "$pinned"
           test "$pinned" = "$actual"
 
+      - name: Import every benchmark and tool module
+        run: |
+          # py_compile does not execute module-level code, so a missing import
+          # (campaign.py lacked 're' for a day) passes a byte-compile gate.
+          set -euo pipefail
+          for dir in benchmarks bench tools; do
+            for file in "$dir"/*.py; do
+              [ -e "$file" ] || continue
+              name="$(basename "$file" .py)"
+              ( cd "$dir" && python3 -c "import $name" )
+              echo "imported $dir/$name"
+            done
+          done
+
       - name: Run the publication gate
         run: ./scripts/check-publication.sh --history
