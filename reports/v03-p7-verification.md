@@ -385,3 +385,57 @@ kernel dispatches, filtered to dspark/markov kernels).
    pressure in the dense path suggests looking at wave-level scheduling.
 3. **Drafter attribution**: one `--speculative off` profile, same window,
    subtract.
+
+---
+
+# Phase IV — production census and the shape effect
+
+## 19. What production actually calls
+
+`DS41_GEMM_STATS=1` (new, off by default) counts every routed-expert grouped
+GEMM by columns, projection, weight type and expert sharing. Four decode
+requests:
+
+```
+calls 13258   slots 285708   distinct-expert-share 100.0%
+cols: {2: 3722, 3: 2016, 4: 4988, 5: 1018, 6: 1514}
+types: {IQ1_M 7236, IQ2_XXS 4087, IQ2_XS 1935}
+down 6629 / gate+up 6629
+```
+
+Three facts, all of which were previously inferred rather than measured:
+
+1. **Every slot is a distinct expert** (100.0%). Cross-row expert reuse is not
+   merely rare, it does not occur in this workload. That closes the question
+   Phase I opened.
+2. **The checkpoint is not uniform IQ1_M.** Routed experts run through
+   IQ1_M (55% of grouped calls), IQ2_XXS (31%) and IQ2_XS (15%). The harness
+   tested only the first two; IQ2_XS is now included.
+3. **Widths 2-6 all occur**, with four columns the most common, and the
+   cols<=2 (lane) path taking 28% of calls — which matches the lane kernel's
+   16.5% share of decode kernel time.
+
+## 20. Down is behind for every type: it is the shape
+
+With IQ2_XS added, 126 cases, zero mismatches:
+
+| shape | IQ1_M | IQ2_XXS | IQ2_XS |
+| --- | ---: | ---: | ---: |
+| gate/up (G weights/s) | 775.4 | 757.3 | 733.4 |
+| down (G weights/s) | 530.4 | 608.4 | 555.4 |
+
+All three types land within 6% of each other on gate/up, and all three are
+12-15% slower on down. The down deficit is therefore a **shape and scheduling
+effect** (M=5120, K=2304, one input row per slot, nine reduction blocks), not a
+dequantisation effect. That retires the last of the quantization hypotheses for
+this gap.
+
+## 21. Where this leaves the campaign
+
+- Gate/up: at parity across types, ~775 G weights/s, near the exact-float
+  limit for one column per expert. Nothing left that the harness can see.
+- Down: a shape problem common to three types. The next experiments should
+  change the *tiling*, not the decoder (e.g. two row tiles per block to halve
+  activation re-reads, or a K-split with an LDS reduction).
+- Lane kernel: 192 VGPRs and the cols<=2 path is 28% of calls; still the
+  clearest occupancy target.

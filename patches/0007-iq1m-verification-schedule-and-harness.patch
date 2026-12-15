@@ -1,6 +1,6 @@
 diff -ruN a/src/models/deepseek41flash/extension.cmake b/src/models/deepseek41flash/extension.cmake
---- a/src/models/deepseek41flash/extension.cmake	2026-12-15 08:00:41.174196861 +0000
-+++ b/src/models/deepseek41flash/extension.cmake	2026-12-15 08:00:41.297027549 +0000
+--- a/src/models/deepseek41flash/extension.cmake	2026-12-15 08:23:27.661824168 +0000
++++ b/src/models/deepseek41flash/extension.cmake	2026-12-15 08:23:27.782715117 +0000
 @@ -182,6 +182,8 @@
    LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
  _deepseek41flash_test(checkpoint_size "cpu;cache"
@@ -11,8 +11,8 @@ diff -ruN a/src/models/deepseek41flash/extension.cmake b/src/models/deepseek41fl
                        hc_state_pass mmq_typed)
    _deepseek41flash_test(${name} "hip;gpu;rdna35;quality"
 diff -ruN a/src/models/deepseek41flash/extension.json b/src/models/deepseek41flash/extension.json
---- a/src/models/deepseek41flash/extension.json	2026-12-15 08:00:41.174284306 +0000
-+++ b/src/models/deepseek41flash/extension.json	2026-12-15 08:00:41.298138811 +0000
+--- a/src/models/deepseek41flash/extension.json	2026-12-15 08:23:27.661906853 +0000
++++ b/src/models/deepseek41flash/extension.json	2026-12-15 08:23:27.783405515 +0000
 @@ -255,6 +255,13 @@
          "hip"
        ],
@@ -29,7 +29,7 @@ diff -ruN a/src/models/deepseek41flash/extension.json b/src/models/deepseek41fla
    "licenses": [
 diff -ruN a/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp b/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp
 --- a/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp	2026-12-14 22:47:06.721497162 +0000
-+++ b/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp	2026-12-15 08:00:41.294274724 +0000
++++ b/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp	2026-12-15 08:23:27.781308090 +0000
 @@ -1586,14 +1586,30 @@
        return launch_group<kType, U, true, 2, false, kHoistGu>(
            w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
@@ -63,10 +63,72 @@ diff -ruN a/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp b/s
      if (cols <= 8)
        return launch_group<kType, U, true, 8, false, false>(
            w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
+@@ -1775,12 +1791,61 @@
+   return 1;
+ }
+ 
++namespace {
++
++/* DS41_GEMM_STATS=1 prints, at exit, how the routed-expert GEMM was actually
++ * called: type, projection, slots, columns and how many of the slots shared an
++ * expert. Dispatch choices are otherwise invisible, and a kernel benchmark can
++ * easily tune a variant production never runs. */
++struct GemmStats {
++  bool enabled = std::getenv("DS41_GEMM_STATS") != nullptr;
++  uint64_t calls[9][2][32][2] = {};  // [cols][swiglu][type][shared]
++  uint64_t experts = 0, slots_total = 0, calls_total = 0;
++
++  ~GemmStats() {
++    if (!enabled)
++      return;
++    std::fprintf(stderr,
++                 "ds41: gemm calls=%llu slots=%llu distinct-expert-share=%.1f%%\n",
++                 (unsigned long long)calls_total,
++                 (unsigned long long)slots_total,
++                 slots_total ? 100.0 * static_cast<double>(experts) /
++                                   static_cast<double>(slots_total)
++                             : 0.0);
++    for (int c = 1; c <= 8; ++c)
++      for (int g = 0; g < 2; ++g)
++        for (int t = 0; t < 32; ++t)
++          for (int sh = 0; sh < 2; ++sh)
++            if (calls[c][g][t][sh])
++              std::fprintf(stderr,
++                           "ds41: gemm cols=%d %s type=%d shared=%d n=%llu\n",
++                           c, g ? "swiglu" : "down", t, sh,
++                           (unsigned long long)calls[c][g][t][sh]);
++  }
++};
++GemmStats g_gemm_stats;
++
++}  // namespace
++
+ extern "C" int ds41_v41_gemv_experts_grouped(
+     int type, const void* w, const void* w_up, const float* route_w,
+     float limit, uint64_t expert_bytes, const int32_t* plan, uint32_t slots,
+     uint32_t cols, const float* x, uint32_t x_slot, uint32_t slots_per_x,
+     float* y, uint32_t m, uint32_t k, const void* const* w_table,
+     const void* const* w_up_table, int zero_dropped) {
++  if (g_gemm_stats.enabled && cols >= 1 && cols <= 8 && type >= 0 &&
++      type < 32) {
++    /* The plan's single-slot array marks the slots that shared an expert, so
++     * the distinct count is the number of real ids there plus the grouped
++     * slots. Reading it costs one pass over `slots` ints, once per launch. */
++    uint32_t shared = 0;
++    for (uint32_t i = 0; i < slots; ++i)
++      shared += plan[1 + slots * kPlanCols + i] == kSkipSlot;
++    ++g_gemm_stats.calls[cols][w_up != nullptr][type][shared != 0];
++    g_gemm_stats.calls_total += 1;
++    g_gemm_stats.slots_total += slots;
++    g_gemm_stats.experts += slots - shared;
++  }
+   if (!plan || slots == 0 || slots > DS41_V41_EXPERT_PLAN_SLOTS || cols == 0 ||
+       cols > kPlanCols || slots_per_x == 0 || m == 0 || k % 256 != 0)
+     return 1;
 diff -ruN a/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp b/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp
 --- a/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp	1970-01-01 00:00:00.000000000 +0000
-+++ b/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp	2026-12-15 08:00:41.299182766 +0000
-@@ -0,0 +1,299 @@
++++ b/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp	2026-12-15 08:23:27.784168960 +0000
+@@ -0,0 +1,303 @@
 +// Routed-expert verification width benchmark.
 +//
 +// DSpark verifies several drafted rows in one target pass. The grouped expert
@@ -117,9 +179,13 @@ diff -ruN a/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp b/src/
 +/* The routed experts of the 1214 GSQ-RCO build are IQ1_M; IQ2_XXS is kept
 + * because other builds of the same architecture use it and the same dispatch
 + * decides both. */
++/* Production census (DS41_GEMM_STATS=1) shows the 1214 build routes experts
++ * through three types: IQ1_M 55% of grouped calls, IQ2_XXS 31%, IQ2_XS 15%.
++ * All three are measured. */
 +constexpr TypeCase kTypes[] = {
 +    {"IQ1_M", 29, 56, 256},
 +    {"IQ2_XXS", 16, 66, 256},
++    {"IQ2_XS", 17, 74, 256},
 +};
 +
 +int g_failed_allocations = 0;

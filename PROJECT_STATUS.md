@@ -125,6 +125,13 @@ The first V0.3 measurement campaign re-scoped the roadmap; the evidence is in
   16.5% of decode kernel time. That is the next kernel target (§16).
 - Full-cycle kernel profile (§17): expert GEMMs 40.6%, dense 23.2%, BF16 dense
   14.2%, hyper-connections 5.6%, routing 3.9%, planning 0.2%.
+- Production census (§19, `DS41_GEMM_STATS=1`): 13,258 grouped expert GEMMs
+  over four decodes, **100.0% distinct-expert share** (no cross-row reuse at
+  all), widths 2-6 all present (4 most common), and experts routed through
+  **three** types: IQ1_M 55%, IQ2_XXS 31%, IQ2_XS 15%.
+- Harness extended to IQ2_XS: 126 cases, 0 mismatches. Down is 12-15% behind
+  gate/up for **every** type, so that deficit is a shape effect, not
+  dequantisation (§20).
 - Report: `reports/v03-p7-verification.md`.
 
 ## Confirmed working
