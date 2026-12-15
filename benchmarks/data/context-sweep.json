@@ -1,0 +1,82 @@
+{
+  "measured_at": "2026-12-15T05:12:19+0000",
+  "protocol": {
+    "prompt": "unique UUID prefix + filler + fixed question",
+    "gen_tokens": 128,
+    "temperature": 0,
+    "thinking": "disabled",
+    "order": "ascending, one request per size"
+  },
+  "results": [
+    {
+      "requested_context": 1024,
+      "prompt_tokens": 1094,
+      "generated_tokens": 128,
+      "ttft_s": 2.302906560988049,
+      "prefill_tok_s": 475.05184037107676,
+      "decode_tok_s": 23.531158373537384,
+      "total_s": 7.742502774999593,
+      "cached_tokens": 0,
+      "draft_tokens": 108,
+      "draft_acceptance_pct": 93.51851851851852,
+      "text": "```python\nfrom typing import List, Tuple",
+      "wall_s": 7.742639602991403
+    },
+    {
+      "requested_context": 4096,
+      "prompt_tokens": 4149,
+      "generated_tokens": 128,
+      "ttft_s": 4.671921196000767,
+      "prefill_tok_s": 888.0714862124826,
+      "decode_tok_s": 30.639096744398586,
+      "total_s": 8.84959004400298,
+      "cached_tokens": 0,
+      "draft_tokens": 103,
+      "draft_acceptance_pct": 94.1747572815534,
+      "text": "```python\nfrom typing import List, Tuple",
+      "wall_s": 8.849801520991605
+    },
+    {
+      "requested_context": 8192,
+      "prompt_tokens": 8219,
+      "generated_tokens": 128,
+      "ttft_s": 8.618033747989102,
+      "prefill_tok_s": 953.6978202154046,
+      "decode_tok_s": 31.592217310338313,
+      "total_s": 12.669664525994449,
+      "cached_tokens": 0,
+      "draft_tokens": 102,
+      "draft_acceptance_pct": 94.11764705882354,
+      "text": "```python\nfrom typing import List, Tuple",
+      "wall_s": 12.669887695999932
+    },
+    {
+      "requested_context": 16384,
+      "prompt_tokens": 16357,
+      "generated_tokens": 128,
+      "ttft_s": 16.29735832499864,
+      "prefill_tok_s": 1003.6595915615278,
+      "decode_tok_s": 32.653941256536775,
+      "total_s": 20.217252679998637,
+      "cached_tokens": 0,
+      "draft_tokens": 102,
+      "draft_acceptance_pct": 96.07843137254902,
+      "text": "```python\nfrom typing import List, Tuple",
+      "wall_s": 20.217573614005232
+    },
+    {
+      "requested_context": 32768,
+      "prompt_tokens": 32644,
+      "generated_tokens": 128,
+      "ttft_s": 31.83315801199933,
+      "prefill_tok_s": 1025.4716163471758,
+      "decode_tok_s": 31.608352949260503,
+      "total_s": 35.8827204870031,
+      "cached_tokens": 0,
+      "draft_tokens": 105,
+      "draft_acceptance_pct": 92.38095238095238,
+      "text": "```python\nfrom typing import List, Tuple",
+      "wall_s": 35.883136750009726
+    }
+  ]
+}

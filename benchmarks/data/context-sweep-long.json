@@ -1,0 +1,40 @@
+{
+  "measured_at": "2026-12-15T05:20:46+0000",
+  "protocol": {
+    "prompt": "unique UUID prefix + filler + fixed question",
+    "gen_tokens": 128,
+    "temperature": 0,
+    "thinking": "disabled",
+    "order": "ascending, one request per size"
+  },
+  "results": [
+    {
+      "requested_context": 65536,
+      "prompt_tokens": 65203,
+      "generated_tokens": 128,
+      "ttft_s": 64.61926341999788,
+      "prefill_tok_s": 1009.0334762284132,
+      "decode_tok_s": 22.528908381120896,
+      "total_s": 70.30085250698903,
+      "cached_tokens": 0,
+      "draft_tokens": 110,
+      "draft_acceptance_pct": 90.9090909090909,
+      "text": "```python\nfrom typing import List, Tuple",
+      "wall_s": 70.30122364300769
+    },
+    {
+      "requested_context": 131072,
+      "prompt_tokens": 130332,
+      "generated_tokens": 128,
+      "ttft_s": 132.17582189000677,
+      "prefill_tok_s": 986.0502332148072,
+      "decode_tok_s": 28.521446315681654,
+      "total_s": 136.66367284199805,
+      "cached_tokens": 0,
+      "draft_tokens": 106,
+      "draft_acceptance_pct": 94.33962264150944,
+      "text": "```python\nfrom typing import List, Tuple",
+      "wall_s": 136.66491931700148
+    }
+  ]
+}

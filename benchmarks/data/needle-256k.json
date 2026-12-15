@@ -1,0 +1,28 @@
+{
+  "measured_at": "2026-12-15T05:32:30+0000",
+  "protocol": "one unique code per probe, greedy, thinking disabled",
+  "found": 2,
+  "total": 2,
+  "results": [
+    {
+      "requested_tokens": 131072,
+      "depth": 0.5,
+      "code": "QX-4FEEA5",
+      "answer": "QX-4FEEA5",
+      "found": true,
+      "prompt_tokens": 130275,
+      "ttft_s": 138.8818677359959,
+      "total_s": 139.21867857599864
+    },
+    {
+      "requested_tokens": 262144,
+      "depth": 0.5,
+      "code": "QX-C450EC",
+      "answer": "QX-C450EC",
+      "found": true,
+      "prompt_tokens": 260528,
+      "ttft_s": 310.7635212390014,
+      "total_s": 311.0969310130022
+    }
+  ]
+}

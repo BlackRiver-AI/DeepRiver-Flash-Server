@@ -1,0 +1,68 @@
+{
+  "measured_at": "2026-12-15T05:24:58+0000",
+  "protocol": "one unique code per probe, greedy, thinking disabled",
+  "found": 6,
+  "total": 6,
+  "results": [
+    {
+      "requested_tokens": 16384,
+      "depth": 0.1,
+      "code": "QX-3E7D55",
+      "answer": "QX-3E7D55",
+      "found": true,
+      "prompt_tokens": 16295,
+      "ttft_s": 16.097649356001057,
+      "total_s": 16.596200193002005
+    },
+    {
+      "requested_tokens": 16384,
+      "depth": 0.5,
+      "code": "QX-9A5882",
+      "answer": "QX-9A5882",
+      "found": true,
+      "prompt_tokens": 16300,
+      "ttft_s": 16.24120115301048,
+      "total_s": 16.63845169999695
+    },
+    {
+      "requested_tokens": 16384,
+      "depth": 0.9,
+      "code": "QX-35CA07",
+      "answer": "QX-35CA07",
+      "found": true,
+      "prompt_tokens": 16296,
+      "ttft_s": 16.2218746090075,
+      "total_s": 16.542171908004093
+    },
+    {
+      "requested_tokens": 65536,
+      "depth": 0.1,
+      "code": "QX-0B6928",
+      "answer": "QX-0B6928",
+      "found": true,
+      "prompt_tokens": 65142,
+      "ttft_s": 64.20330617099535,
+      "total_s": 64.47587891700095
+    },
+    {
+      "requested_tokens": 65536,
+      "depth": 0.5,
+      "code": "QX-4301EF",
+      "answer": "QX-4301EF",
+      "found": true,
+      "prompt_tokens": 65144,
+      "ttft_s": 64.20235340599902,
+      "total_s": 64.51507504899928
+    },
+    {
+      "requested_tokens": 65536,
+      "depth": 0.9,
+      "code": "QX-83E9AC",
+      "answer": "QX-83E9AC",
+      "found": true,
+      "prompt_tokens": 65143,
+      "ttft_s": 65.22521902299195,
+      "total_s": 65.52868278000096
+    }
+  ]
+}
