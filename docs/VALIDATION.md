@@ -494,6 +494,41 @@ Status: **pass** for the matrix as a whole. It proves the surfaces answer; it
 does not prove retrieval quality, sampling equivalence, concurrency or
 long-run stability, which section 15 lists as not run.
 
+### 16.1 Four profiles, v0.3.0
+
+`benchmarks/verify_features.py` was run against each profile in turn, one fresh
+process per profile, disk tier enabled. Every profile passed **10 of 10**,
+including the Anthropic endpoint, SSE streaming, native reasoning, tool calls,
+vision and cache reuse:
+
+| Profile | Served names | checks |
+| --- | --- | --- |
+| DeepRiver-V4.1-Flash | profile name + `blackriver-deepriver-flash-1214` | 10/10 |
+| DeepRiver-V4.1-Flash-Uncensored | same | 10/10 |
+| DeepRiver-V4.1-Flash-High | same | 10/10 |
+| DeepRiver-V4.1-Flash-High-Uncensored | same | 10/10 |
+
+A scored task battery was then run on each profile
+(`benchmarks/data/20261215-v030-profiles.json`): 14 arithmetic items with exact
+answers, 5 coding tasks executed against hidden tests in an isolated
+subprocess, 4 countable instruction constraints, a tool call with schema
+validation, a structured-output check, a two-turn continuation and a synthetic
+image. **All four profiles scored identically**: 13/14 arithmetic, 5/5 coding,
+4/4 instruction, and pass on tool, structured, multi-turn and vision. The single
+arithmetic failure is the same two-rate fill problem in every profile, so it is a
+task-class limitation of the model, not a profile difference.
+
+That result is the point: the Engram table and the adapter change *which values*
+the model reads, and on this battery they change nothing observable. A battery
+this size saturates, so it cannot rank the tables; ranking them needs perplexity
+or reference logits, which this machine does not have. Do not read "both pass"
+as "both are equally good" - read it as "this instrument does not separate
+them".
+
+Cache isolation was verified with the disk tier on: a checkpoint written by
+`flash` is restored by `flash` (11.8 MB, `disk_hit=true`) and missed by `high`,
+`flash-uncensored` and `high-uncensored`.
+
 ---
 
 ## 17. Reproducing the ladder

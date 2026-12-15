@@ -111,7 +111,14 @@ fi
 : "${ALLOW_COEXIST:=0}"
 : "${DSPARK_ENABLED:=0}"
 : "${VISION_ENABLED:=0}"
-: "${CACHE_DISK:=$PROJECT_DIR/cache}"
+# A prompt-cache directory that is explicitly empty or one of off/none/no/0
+# disables the disk tier. Written as ${VAR-default} so an empty value survives:
+# with ${VAR:-default} an explicit "off" could only be expressed as a directory
+# named off, which used to create and use a real cache.
+: "${CACHE_DISK-$PROJECT_DIR/cache}"
+case "${CACHE_DISK}" in
+  off|none|no|0) CACHE_DISK="" ;;
+esac
 : "${CACHE_RAM_BYTES:=}"
 : "${CACHE_DISK_BYTES:=}"
 : "${LOG_PROGRESS:=0}"
@@ -438,9 +445,11 @@ if [[ -n "$CACHE_BYTES" && "$CACHE_BYTES" != 0 ]]; then CMD+=(--expert-cache-byt
 if [[ -n "${SERVED_MODEL_ALIAS:-}" ]]; then
   CMD+=(--served-model-name "$SERVED_MODEL_ALIAS")
 fi
-if [[ -n "$CACHE_DISK" ]]; then CMD+=(--cache-disk "$CACHE_DISK"); fi
+if [[ -n "$CACHE_DISK" ]]; then
+  CMD+=(--cache-disk "$CACHE_DISK")
+  if [[ -n "$CACHE_DISK_BYTES" ]]; then CMD+=(--cache-disk-bytes "$CACHE_DISK_BYTES"); fi
+fi
 if [[ -n "$CACHE_RAM_BYTES" ]]; then CMD+=(--cache-ram-bytes "$CACHE_RAM_BYTES"); fi
-if [[ -n "$CACHE_DISK_BYTES" ]]; then CMD+=(--cache-disk-bytes "$CACHE_DISK_BYTES"); fi
 if [[ "$LOG_PROGRESS" == 1 ]]; then CMD+=(--log-progress); fi
 if [[ -n "$THINK" ]]; then CMD+=(--think "$THINK"); fi
 if [[ -n "$REASONING_EFFORT" ]]; then CMD+=(--reasoning-effort "$REASONING_EFFORT"); fi

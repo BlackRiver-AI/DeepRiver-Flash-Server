@@ -1,0 +1,106 @@
+{
+ "schema": "deepriver-profile-campaign-v1",
+ "date": "2026-12-15",
+ "release": "v0.3.0",
+ "machine": "Ryzen AI MAX+ PRO 395 / Radeon 8060S gfx1151 / 128 GB unified",
+ "protocol": {
+  "prompt_cache": "disk tier disabled for the equivalence and prefill runs; enabled for the isolation test",
+  "temperature": 0,
+  "thinking": "disabled",
+  "arithmetic": "14 items with exact numeric answers, last number in the reply compared",
+  "coding": "5 tasks, generated function executed against hidden asserts in an isolated subprocess with a 15 s timeout; answers containing import/open/exec/eval are rejected",
+  "instruction": "4 countable constraints (line counts, exact phrase, JSON shape)",
+  "vision": "one synthetic 32x32 solid-red PNG, asked for the dominant colour",
+  "decode": "median of 5 generations of one 256-token request after a warm-up",
+  "prefill": "first request of a fresh process on an unseen prompt, cached_tokens=0"
+ },
+ "profiles": {
+  "flash": {
+   "model": "DeepRiver-V4.1-Flash",
+   "arithmetic": "13/14",
+   "coding_executed": "5/5",
+   "instruction": "4/4",
+   "tool_call": true,
+   "structured": true,
+   "multi_turn": true,
+   "vision": true,
+   "decode_single_shot_tps": 12.86
+  },
+  "flash-uncensored": {
+   "model": "DeepRiver-V4.1-Flash-Uncensored",
+   "arithmetic": "13/14",
+   "coding_executed": "5/5",
+   "instruction": "4/4",
+   "tool_call": true,
+   "structured": true,
+   "multi_turn": true,
+   "vision": true,
+   "decode_single_shot_tps": 11.95
+  },
+  "high": {
+   "model": "DeepRiver-V4.1-Flash-High",
+   "arithmetic": "13/14",
+   "coding_executed": "5/5",
+   "instruction": "4/4",
+   "tool_call": true,
+   "structured": true,
+   "multi_turn": true,
+   "vision": true,
+   "decode_single_shot_tps": 15.2
+  },
+  "high-uncensored": {
+   "model": "DeepRiver-V4.1-Flash-High-Uncensored",
+   "arithmetic": "13/14",
+   "coding_executed": "5/5",
+   "instruction": "4/4",
+   "tool_call": true,
+   "structured": true,
+   "multi_turn": true,
+   "vision": true,
+   "decode_single_shot_tps": 8.78
+  }
+ },
+ "decode_median": {
+  "flash": {
+   "median_tps": 17.7,
+   "min": 13.51,
+   "max": 19.54,
+   "acceptance": "214/358"
+  },
+  "high": {
+   "median_tps": 18.88,
+   "min": 13.59,
+   "max": 19.66,
+   "acceptance": "135/280"
+  }
+ },
+ "prefill_tok_s": {
+  "iq4_nl": {
+   "1762": 584,
+   "7012": 846
+  },
+  "mxfp8": {
+   "1762": 592,
+   "7012": 869
+  }
+ },
+ "isolation": {
+  "flash_to_flash": "disk_hit=true, 11830528 B restored",
+  "flash_to_high": "disk_hit=false",
+  "flash_to_flash-uncensored": "disk_hit=false",
+  "flash_to_high-uncensored": "disk_hit=false"
+ },
+ "identity": {
+  "adapter": "sha256 + bytes + exact float bit pattern",
+  "engram": "full SHA-256, cached in a sidecar keyed on size and mtime",
+  "engram_digest_matches_publisher": true,
+  "first_start_s": 426,
+  "second_start_s": 106
+ },
+ "findings": [
+  "All four profiles score identically on the deterministic battery; the Engram table and the adapter do not change deterministic correctness.",
+  "The one arithmetic failure is the same item in all four profiles (a two-rate fill problem), a task-class limitation, not a profile difference.",
+  "Decode and prefill are indistinguishable between the two Engram tables within measured variance.",
+  "A 14-item battery saturates on this model, so it cannot rank the tables; ranking needs perplexity or reference logits."
+ ]
+}

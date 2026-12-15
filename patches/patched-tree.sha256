@@ -1265,7 +1265,7 @@ dfc3d39e9817a0c8a34e13dd170bbc67ec7b95eff2b14f3636ed1146719e9895  ./src/models/d
 6fd2cf2ed6ad81e5d4e768878673214b78f4910095ccb6733f3d4093210abba1  ./src/models/deepseek41flash/prompt_lookup.hpp
 e4d015bed1560934d96840f49df979b926fa84f42afe117a16a5b05b4a479e50  ./src/models/deepseek41flash/provider.cpp
 63ce23222cf7ea80c13e12d56081b594e1d9cd41d90f5b2288b9a8ed5032f224  ./src/models/deepseek41flash/provider_options.hpp
-91f21491e461eda8f0ee9c6b822bb23cfcc62c92408bc1d0d02ba75c3d387971  ./src/models/deepseek41flash/runner.cpp
+68cb7b6bb04cb528091dd635f1ead4939423af8d9cfe67cde1b5679d22b7208f  ./src/models/deepseek41flash/runner.cpp
 0bd8f0f6a17cbb28fcfa9625fa2432567dc5525c0e0ea501110949b36fda42ec  ./src/models/deepseek41flash/runner.hpp
 ea1ad56f61f988604e3fadedef33c96b939329e14b5eac8b29bdbf1c32eb4a86  ./src/models/deepseek41flash/runtime/expert_rank.inc
 4dc150ead8bcfe4678f9ba39a8667f902deb165e155a81aa041b9af30837c04a  ./src/models/deepseek41flash/runtime/expert_store.cpp
@@ -1283,7 +1283,7 @@ d523a46ced99bda8a41f17077b13afeb893bb541de7699eb6a7330cabe1fa9d2  ./src/models/d
 0186bdeda9ad617b85bac889a9971be43e89ee587ba956ed5dd6f01c02f20cb5  ./src/models/deepseek41flash/runtime/shard_layout.h
 3d2db4a3dadbc11791dd8c468d32ffd4fe36791cb599591ad9919aab7df862a3  ./src/models/deepseek41flash/runtime/tensor_types.h
 25c33493f5399426d27dd7561abb66c9ee50ad6f7ce9ed8a6ea6ce36ec02986c  ./src/models/deepseek41flash/runtime/tokenizer.cpp
-7143c5d6bd5eed64ec6631485eeab3f6e95a099f23dd60a8f89b35d293ab2ea8  ./src/models/deepseek41flash/runtime/v41_decode.cpp
+c969f9ca02c661342a74bc7474f614f398b9746c61e861eb796d641269d0a554  ./src/models/deepseek41flash/runtime/v41_decode.cpp
 52dc8745797c62623e1228135f52bb60b312b67e6d5cf67adb143a8caa13483d  ./src/models/deepseek41flash/runtime/v41_dspark.cpp
 a5377491b7d1e90d38a8f70f328bdc01fdc35aebe46aa2ee7034ba2bbde86972  ./src/models/deepseek41flash/runtime/v41_dspark.h
 330b034ab669c9cd8f5a5a583f64e73d1d4da3d3f745f7bd21b1d18ff517ef1f  ./src/models/deepseek41flash/runtime/v41_session.cpp

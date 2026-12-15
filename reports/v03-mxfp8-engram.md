@@ -120,28 +120,45 @@ configuration is visible instead of inferred from a miss.
 
 ## 5. Measured cost
 
-Matched configuration, one process per row, `CACHE_RAM_BYTES=0` and
-`CACHE_DISK=off`, same binary, DSpark on, no adapter. Prefill is the **first
-request of the process** (nothing can be cached); decode is the median of three
-generations of the same 256-token request after one warm-up.
+**Correction.** The first measurement in this report claimed a 2.0x cold-prefill
+cost (220 ms vs 443 ms for 2173 tokens). That measurement was wrong: it read
+`prefill_ms` on a request whose prompt was already in the process's component
+cache, so it timed part of a prefill and reported it as the whole. The figures
+below replace it, and the method is stated so it can be checked.
 
-| table | cold prefill, 2173 tokens | decode | draft accepted |
-| --- | --- | --- | --- |
-| IQ4_NL (embedded) | 220 ms — 9,892 t/s | 16.54 t/s | 46/105 |
-| MXFP8 (external) | 443 ms — 4,908 t/s | 16.19 t/s | 43/83 |
+Method: one fresh process per profile, disk tier disabled, a **previously unseen
+prompt** for every measurement (`cached_tokens = 0`, `cache_hit = false`),
+`max_tokens = 8`, and the engine's own `prefill_ms` cross-checked against
+`ttft_ms` and wall clock. Two sizes, because throughput rises with batch size as
+the expert reads amortise.
 
-So the finer table costs **2.0× the cold prefill time** and is within noise on
-decode (−2%, inside the observed spread, and acceptance differs too). The extra
-cost is the row itself: 264 B instead of 144 B read from the SSD per Engram row,
-plus eight MXFP8 blocks instead of eight IQ4_NL blocks to decode per row.
+| table | prompt | chunks | `prefill_ms` | tok/s (prefill_ms / ttft / wall) |
+| --- | ---: | ---: | ---: | --- |
+| IQ4_NL | 1,762 | 2 | 3,019 | 584 / 582 / 498 |
+| IQ4_NL | 7,012 | 5 | 8,285 | 846 / 846 / 810 |
+| MXFP8 | 1,762 | 2 | 2,975 | 592 / 591 / 502 |
+| MXFP8 | 7,012 | 5 | 8,071 | 869 / 868 / 831 |
 
-Both tables are streamed from the SSD, so neither is resident and the GPU
-memory difference between them is zero — the earlier assumption that a higher
-precision table would consume GPU memory is wrong for this engine.
+Cold prefill is therefore **500-870 tok/s**, not 10,000, and the two tables are
+**within 1-3% of each other at both sizes** - not a 2x difference. That is what
+one expects: prefill is dominated by routed expert weights, and the Engram rows
+it adds are 7 KB (IQ4_NL) or 12.7 KB (MXFP8) per token against gigabytes of
+expert reads.
 
-On the six-prompt suite the two tables agree byte-for-byte on coding, reasoning
-and structured output and differ on prose, calculus and a constrained list. That
-is the expected signature of a genuinely different table, not of a decoding bug.
+Decode, five measured generations of the same 256-token request after a warm-up:
+
+| profile | median | range | accepted/drafted |
+| --- | ---: | --- | --- |
+| DeepRiver-V4.1-Flash (IQ4_NL) | 17.70 t/s | 13.51-19.54 | 214/358 |
+| DeepRiver-V4.1-Flash-High (MXFP8) | 18.88 t/s | 13.59-19.66 | 135/280 |
+
+The ranges overlap almost completely, so there is **no measurable decode
+difference** either. Run-to-run variance on this machine is about +-3 t/s and
+tracks draft acceptance, not the table.
+
+Nothing is resident from either table, so the GPU memory difference is zero: the
+earlier assumption that a higher-precision table would consume GPU memory is
+wrong for this engine.
 
 ## 6. What is not done
 

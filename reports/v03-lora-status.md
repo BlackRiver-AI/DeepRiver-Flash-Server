@@ -313,9 +313,12 @@ several rows per forward than when serial decode evaluates one.
 ### Root cause and fix (patch 0015)
 
 The routed site is the only one whose slot count is `tokens x 6` and whose input
-rows come from a kernel the batch shape selects. For this checkpoint every
-expert projection is IQ1_M (`ffn_gate_exps`, `ffn_up_exps`, `ffn_down_exps`, all
-GGUF type 29), so a batch wider than `decode_rows` takes the FP16 routed path:
+rows come from a kernel the batch shape selects. For this checkpoint the
+expert projections are mixed - `ffn_gate_exps` and `ffn_up_exps` are IQ1_M in 16
+layers, IQ2_XXS in 17 and IQ2_XS in 7; `ffn_down_exps` is IQ1_M in 28, IQ2_XXS
+in 8 and IQ2_XS in 4 - and **all three types are routed through the FP16
+kernel**, so every one of the 40 expert layers takes that path. A batch wider
+than `decode_rows` therefore runs:
 `ds41_v41_routed_f16` reads and writes FP16 rows, the SwiGLU output goes to
 `mid16`, and **`mid6` is never written**.
 
@@ -366,11 +369,35 @@ The DSpark-plus-adapter combination is therefore enabled by default now, and
 path regardless. The earlier refusal, and its `DS41_LORA_ALLOW_SPECULATIVE`
 opt-in, are gone: the opt-in existed to reproduce a bug that no longer exists.
 
-A latent limitation remains: if a future backbone gave the attention output
-projections an FP16 type, the wide-batch path would take its FP16 branch and
-skip the attention delta, because that branch does not call the dense helper.
-This checkpoint's `attn_output_a`/`_b` are Q5_K, so the path is never taken, and
-the item is recorded in `docs/KNOWN_ISSUES.md` rather than fixed blind.
+The latent attention limitation is closed rather than documented: when an
+attention site is pending, the FP16 output branch is no longer taken, so a
+backbone with FP16 attention output projections gets the path that applies the
+delta instead of silently skipping it. This checkpoint's `attn_output_a`/`_b`
+are Q5_K, so its behaviour is unchanged; the guard exists so the class can
+never be skipped on a future backbone.
+
+### Identity and isolation (hardening)
+
+The cache key now carries a **full SHA-256** of the selected Engram table and
+the adapter's SHA-256 and **exact strength**, the latter as its IEEE-754 bit
+pattern so no decimal rounding can merge two configurations:
+
+```
+adapters=sha256=ad8274808cbe…;bytes=459721984;scale=1;scale_bits=0x3f800000 engram=external;sha256=74c016d8…bb80;bytes=202758032592
+```
+
+Hashing 188 GiB per start is not viable, so the Engram digest is cached in a
+sidecar record beside the table that also carries the file's size and
+modification time: a start reuses the digest when both match and rehashes
+otherwise. Measured on the reference machine: first start 426 s (hash + load),
+second 106 s (digest reused). The digest the engine computed is the publisher's
+LFS SHA-256, so the mechanism agrees with an independent verifier.
+
+Isolation was tested across all four profiles with the disk tier enabled: a
+checkpoint written by `flash` is restored by `flash` (`disk_hit=true`,
+11.8 MB) and missed by `high`, `flash-uncensored` and `high-uncensored`
+(`disk_hit=false`). Adapter strengths are separate key material, so two
+strengths cannot share a checkpoint either.
 
 ## 3. What remains before execution
 

@@ -22,8 +22,9 @@ a workflow or a number; **low** = cosmetic or bounded.
 | DR-10 | The wide prefill rows hold about 1.37 GiB (1,468,071,936 B) for up to 30 minutes | low | open, by design |
 | DR-11 | No thermal or power data | low | open, not measured |
 | DR-12 | A second GPU workload collapses the expert cache | medium | open, gated by preflight |
-| DR-13 | A wide-batch attention path would skip the adapter's attention delta | low | open, not reachable on this checkpoint |
-| DR-14 | LoRA and MXFP8 are validated on six and six prompts respectively, not on a benchmark suite | medium | open, measured |
+| DR-13 | A wide-batch attention path would skip the adapter's attention delta | low | **fixed**, guarded by `lora_wants_attn` |
+| DR-14 | Adapter and MXFP8 validation covers a fixed task battery, not a corpus | medium | open, measured |
+| DR-15 | Decode throughput varies by about +-3 t/s run to run and tracks draft acceptance | low | open, measured |
 
 ---
 
@@ -282,17 +283,16 @@ launcher never stops or reconfigures the other process.
 
 ## DR-13 — A wide-batch attention path would skip the adapter's attention delta
 
-**Property.** When the attention output projections have an FP16 type and the
-batch is wider than `decode_rows`, the decoder takes the FP16 output branch,
-which calls the FP16 kernel for `attn_output_b` and does not call the dense
-adapter helper. The attention delta is applied in decode and not in prefill.
+**Was.** When the attention output projections had an FP16 type and the batch
+was wider than `decode_rows`, the decoder took the FP16 output branch, which
+cannot apply a dense delta, so the attention site was skipped in prefill and
+applied in decode.
 
-**Reachability.** Not on this checkpoint. `blk.*.attn_output_a` and
-`attn_output_b` are Q5_K (GGUF type 13, shard 4 of 7), so
-`attention_oa_half()` is false for every batch and the branch is never taken.
-It is listed because a future backbone with FP16 attention output projections
-would hit it silently, and because the fix needs a float scratch buffer of
-`tokens x kDim` that does not exist yet.
+**Fixed.** `attention_oa_half()` and the `o_half` shortcut now return false when
+an attention site is pending (`lora_wants_attn`), so the path that applies the
+delta is always chosen. This checkpoint's `attn_output_a`/`_b` are Q5_K, so its
+behaviour is unchanged; the guard is there so a future backbone cannot silently
+skip the class.
 
 ## DR-14 — Adapter and MXFP8 validation coverage
 
@@ -303,6 +303,18 @@ MXFP8 Engram table on the same six. Neither has been run through the benchmark
 corpus or a scored quality comparison.
 
 **Consequence.** The features are usable and the arithmetic is verified, but
-"validated" here means "no divergence on a small fixed suite", not "qualified on
-a representative workload". `reports/v03-lora-status.md` and
-`reports/v03-mxfp8-engram.md` state exactly which prompts were used.
+"validated" here means "no divergence on a fixed task battery", not "qualified on
+a representative workload". `docs/VALIDATION.md` lists every task and
+`reports/v03-lora-status.md` and `reports/v03-mxfp8-engram.md` state which prompts
+were used.
+
+## DR-15 — Decode throughput moves run to run
+
+**Property.** Five consecutive 256-token generations on one prompt give 13.5 to
+19.7 tok/s on an otherwise idle machine. The spread tracks speculative
+acceptance (214/358 against 135/280 between two profiles) rather than the Engram
+table or the adapter.
+
+**Consequence.** Single-request decode figures are not comparable. Report
+medians with ranges, as `docs/BENCHMARKS.md` now does, and do not read a 2 t/s
+difference between two runs as an effect.
