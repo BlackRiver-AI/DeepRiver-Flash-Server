@@ -1,0 +1,138 @@
+diff -ruN a/src/models/deepseek41flash/runtime/v41_decode.cpp b/src/models/deepseek41flash/runtime/v41_decode.cpp
+--- a/src/models/deepseek41flash/runtime/v41_decode.cpp	2026-12-15 02:54:05.857856427 +0000
++++ b/src/models/deepseek41flash/runtime/v41_decode.cpp	2026-12-15 02:54:05.999614747 +0000
+@@ -11,9 +11,11 @@
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
++#include <chrono>
+ #include <cmath>
+ #include <condition_variable>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <future>
+ #include <memory>
+@@ -364,6 +366,12 @@
+     std::unique_lock<std::mutex> lock(mu_);
+     EnsureWorkersLocked();
+     done_cv_.wait(lock, [&] { return tail_ - completed_ < kRing; });
++    if (stats_enabled_) {
++      jobs_.fetch_add(1, std::memory_order_relaxed);
++      rows_.fetch_add(count, std::memory_order_relaxed);
++      bytes_.fetch_add(count * engine->engram->row_bytes,
++                       std::memory_order_relaxed);
++    }
+     const uint64_t ticket = ++tail_;
+     Job& j = ring_[(ticket - 1) % kRing];
+     j.engine = engine;
+@@ -390,7 +398,17 @@
+     if (ticket == 0)
+       return true;
+     std::unique_lock<std::mutex> lock(mu_);
++    const auto start = stats_enabled_ ? std::chrono::steady_clock::now()
++                                      : std::chrono::steady_clock::time_point{};
+     done_cv_.wait(lock, [&] { return completed_ >= ticket; });
++    if (stats_enabled_) {
++      const auto now = std::chrono::steady_clock::now();
++      wait_ns_.fetch_add(
++          std::chrono::duration_cast<std::chrono::nanoseconds>(now - start)
++              .count(),
++          std::memory_order_relaxed);
++      MaybeLog(now);
++    }
+     return ok_ring_[(ticket - 1) % kRing];
+   }
+ 
+@@ -404,9 +422,47 @@
+       if (t.joinable())
+         t.join();
+     workers_.clear();
++    Log("total");
+   }
+ 
+ private:
++  void Log(const char* tag) const {
++    if (!stats_enabled_)
++      return;
++    const uint64_t rows = rows_.load(std::memory_order_relaxed);
++    const uint64_t jobs = jobs_.load(std::memory_order_relaxed);
++    const uint64_t bytes = bytes_.load(std::memory_order_relaxed);
++    const uint64_t read_ns = read_ns_.load(std::memory_order_relaxed);
++    const uint64_t dequant_ns = dequant_ns_.load(std::memory_order_relaxed);
++    const uint64_t wait_ns = wait_ns_.load(std::memory_order_relaxed);
++    const double us = rows ? 1e-3 / static_cast<double>(rows) : 0.0;
++    fprintf(stderr,
++            "ds41: Engram %s: jobs=%llu rows=%llu read=%.2f MiB "
++            "read_cpu=%.2f ms (%.2f us/row) dequant=%.2f ms (%.2f us/row) "
++            "host_wait=%.2f ms\n",
++            tag, (unsigned long long)jobs, (unsigned long long)rows,
++            static_cast<double>(bytes) / (1024.0 * 1024.0),
++            static_cast<double>(read_ns) / 1e6, static_cast<double>(read_ns) * us,
++            static_cast<double>(dequant_ns) / 1e6,
++            static_cast<double>(dequant_ns) * us,
++            static_cast<double>(wait_ns) / 1e6);
++  }
++
++  void MaybeLog(std::chrono::steady_clock::time_point now) {
++    if (!stats_enabled_)
++      return;
++    const uint64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
++                                now.time_since_epoch())
++                                .count();
++    uint64_t last = last_log_ns_.load(std::memory_order_relaxed);
++    if (now_ns - last < 2000000000ull)
++      return;
++    if (!last_log_ns_.compare_exchange_strong(
++            last, now_ns, std::memory_order_relaxed))
++      return;
++    Log("interval");
++  }
++
+   struct Job {
+     const ds41_engine* engine = nullptr;
+     const int64_t* rows = nullptr;
+@@ -492,9 +548,30 @@
+             continue;
+           }
+           const uint64_t at = base + (uint64_t)rows[i] * row_bytes;
+-          if (gufo::platform::ReadFileAt(fd, raw.data(), row_bytes, at) !=
+-                  row_bytes ||
+-              !dequant_row(type, raw.data(), dst, DS41_ENGRAM_HEAD_DIM))
++          const auto read_start = stats_enabled_
++                                      ? std::chrono::steady_clock::now()
++                                      : std::chrono::steady_clock::time_point{};
++          const bool got = gufo::platform::ReadFileAt(
++                               fd, raw.data(), row_bytes, at) == row_bytes;
++          const auto read_end = stats_enabled_
++                                    ? std::chrono::steady_clock::now()
++                                    : std::chrono::steady_clock::time_point{};
++          const bool decoded =
++              got && dequant_row(type, raw.data(), dst, DS41_ENGRAM_HEAD_DIM);
++          if (stats_enabled_ && got) {
++            const auto dequant_end = std::chrono::steady_clock::now();
++            read_ns_.fetch_add(
++                std::chrono::duration_cast<std::chrono::nanoseconds>(
++                    read_end - read_start)
++                    .count(),
++                std::memory_order_relaxed);
++            dequant_ns_.fetch_add(
++                std::chrono::duration_cast<std::chrono::nanoseconds>(
++                    dequant_end - read_end)
++                    .count(),
++                std::memory_order_relaxed);
++          }
++          if (!decoded)
+             job->ok.store(false, std::memory_order_relaxed);
+         }
+       }
+@@ -527,6 +604,9 @@
+   uint64_t tail_ = 0;
+   uint64_t completed_ = 0;
+   bool stop_ = false;
++  const bool stats_enabled_{std::getenv("DS41_ENGRAM_STATS") != nullptr};
++  std::atomic<uint64_t> jobs_{0}, rows_{0}, bytes_{0}, read_ns_{0},
++      dequant_ns_{0}, wait_ns_{0}, last_log_ns_{0};
+ };
+ 
+ /* Device pages mapped at chosen addresses; ranges whose buffers are never
