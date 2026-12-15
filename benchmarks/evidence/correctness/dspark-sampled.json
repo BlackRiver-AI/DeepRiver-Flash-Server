@@ -1,0 +1,41 @@
+{
+  "sample_code": {
+    "prompt": "Write a short Python function that reverses a linked list. Output only code.",
+    "content": "```python\ndef reverse_linked_list(head):\n    prev = None\n    curr = head\n    while curr:\n        nxt = curr.next\n        curr.next = prev\n        prev = curr\n        curr = nxt\n",
+    "usage": {
+      "prompt_tokens": 19,
+      "completion_tokens": 48,
+      "cached_tokens": 0,
+      "draft_tokens": 42,
+      "draft_tokens_accepted": 38,
+      "completion_tokens_per_second": 17.43606981454662
+    },
+    "wall_s": 3.49599552154541
+  },
+  "sample_prose": {
+    "prompt": "Describe the sea at dawn in one paragraph.",
+    "content": "At dawn the sea is a quiet expanse of slate and silver, its surface smooth as blown glass until the first light touches the horizon and spills a seam of pale gold across the water, turning the gentle swell into ripples of warm copper and",
+    "usage": {
+      "prompt_tokens": 13,
+      "completion_tokens": 48,
+      "cached_tokens": 0,
+      "draft_tokens": 39,
+      "draft_tokens_accepted": 21,
+      "completion_tokens_per_second": 14.15631361382834
+    },
+    "wall_s": 3.8921103477478027
+  },
+  "sample_reason": {
+    "prompt": "If a box has 12 red and 8 blue balls, what fraction are red? Answer briefly.",
+    "content": "12/20 = 3/5 are red.",
+    "usage": {
+      "prompt_tokens": 25,
+      "completion_tokens": 11,
+      "cached_tokens": 0,
+      "draft_tokens": 14,
+      "draft_tokens_accepted": 8,
+      "completion_tokens_per_second": 14.820653513563924
+    },
+    "wall_s": 1.5145847797393799
+  }
+}

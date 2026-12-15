@@ -1,0 +1,279 @@
+{
+  "provenance": {
+    "tag": "v0.2-dspark-on",
+    "timestamp": "2026-12-15T02:57:26+0000",
+    "git_commit": "81ea56e82ba1f242ed9db457fb51645f7f2e4bf7",
+    "git_describe": "v0.1-baseline-2-g81ea56e-dirty",
+    "engine_version": [
+      "gufo version 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)"
+    ],
+    "engine_binary_sha256": "87b0a5776ccd73918a8ab662251a896362397941a138dab88ff6602c3afd0ad0",
+    "model_manifest_sha256": "936043a201f6af785b4e66e91ce157c0e25445bfed0f310efb998457caab46d4",
+    "server_cmdline": "/opt/deepriver/bin/gufo serve llm --model /opt/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf --served-model-name blackriver-deepriver-flash-1214 --host 127.0.0.1 --port 8091 --context 1048576 --sessions 1 --log-level info --stream-experts --expert-cache-bytes 95907853231 --cache-disk /opt/deepriver/cache --cache-ram-bytes 4294967296 --cache-disk-bytes 34359738368 --think auto --reasoning-effort auto --speculative dspark --dspark-model /opt/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/DeepSeek-V4.1-Flash-1214-DSpark.gguf --mmproj /opt/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf",
+    "hostname": "<host>",
+    "kernel": "7.0.0-48-generic",
+    "distribution": "",
+    "machine": "x86_64",
+    "cpu": "AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S",
+    "hip_version": "7.15.26333-0000000"
+  },
+  "measurement": {
+    "decode_tokens": 128,
+    "repeats": 3,
+    "agent_turns": 4,
+    "sampling": {
+      "temperature": 0.0,
+      "top_p": 1.0
+    },
+    "thinking": "disabled",
+    "cache_busting": "unique UUID prefix per prefill request"
+  },
+  "records": [
+    {
+      "workload": "prefill",
+      "name": "fresh-8192",
+      "requested_tokens": 8192,
+      "prompt_tokens": 8169,
+      "ttft_s": 9.698586444996181,
+      "total_s": 9.702956174005521,
+      "prefill_tok_s": 842.2876927817306,
+      "cached_tokens": 0
+    },
+    {
+      "workload": "prefill",
+      "name": "fresh-16384",
+      "requested_tokens": 16384,
+      "prompt_tokens": 16313,
+      "ttft_s": 17.462861573003465,
+      "total_s": 17.466426384009537,
+      "prefill_tok_s": 934.1538860514657,
+      "cached_tokens": 0
+    },
+    {
+      "workload": "prefill",
+      "name": "fresh-32768",
+      "requested_tokens": 32768,
+      "prompt_tokens": 32595,
+      "ttft_s": 32.77461526900879,
+      "total_s": 32.778240794999874,
+      "prefill_tok_s": 994.5196833728013,
+      "cached_tokens": 0
+    },
+    {
+      "workload": "decode",
+      "name": "code-greedy",
+      "prompt_tokens": 41,
+      "generated_tokens": 128,
+      "ttft_s": 0.18587729799037334,
+      "total_s": 8.604780707988539,
+      "decode_tok_s": 15.203880335292729,
+      "reported_tok_s": 15.211776006152888,
+      "cached_tokens": 38,
+      "draft_tokens": 113,
+      "draft_tokens_accepted": 98,
+      "draft_acceptance_pct": 86.72566371681415,
+      "effective_tokens_per_round": 6.796460176991151,
+      "sampling": {
+        "temperature": 0.0,
+        "max_tokens": 128
+      },
+      "text_sha256": "99f7730d509e2b9eac2878c313619f786a3b073a25c76e587033dcf5f5b453f7",
+      "text_excerpt": "```python\nfrom typing import List, Tuple\n\ndef merge_intervals(intervals: List[Tuple[int, int]]) -> List[Tuple[int, int]]:\n    \"\"\"Merge overlapping intervals and",
+      "repeat": 0
+    },
+    {
+      "workload": "decode",
+      "name": "code-greedy",
+      "prompt_tokens": 41,
+      "generated_tokens": 128,
+      "ttft_s": 0.003269684995757416,
+      "total_s": 4.1855627769982675,
+      "decode_tok_s": 30.60521995571399,
+      "reported_tok_s": 30.612908878871995,
+      "cached_tokens": 41,
+      "draft_tokens": 104,
+      "draft_tokens_accepted": 100,
+      "draft_acceptance_pct": 96.15384615384616,
+      "effective_tokens_per_round": 7.384615384615385,
+      "sampling": {
+        "temperature": 0.0,
+        "max_tokens": 128
+      },
+      "text_sha256": "99f7730d509e2b9eac2878c313619f786a3b073a25c76e587033dcf5f5b453f7",
+      "text_excerpt": "```python\nfrom typing import List, Tuple\n\ndef merge_intervals(intervals: List[Tuple[int, int]]) -> List[Tuple[int, int]]:\n    \"\"\"Merge overlapping intervals and",
+      "repeat": 1
+    },
+    {
+      "workload": "decode",
+      "name": "code-greedy",
+      "prompt_tokens": 41,
+      "generated_tokens": 128,
+      "ttft_s": 0.016122999993967824,
+      "total_s": 3.6135185890016146,
+      "decode_tok_s": 35.581296755664624,
+      "reported_tok_s": 35.591505140897766,
+      "cached_tokens": 41,
+      "draft_tokens": 111,
+      "draft_tokens_accepted": 101,
+      "draft_acceptance_pct": 90.990990990991,
+      "effective_tokens_per_round": 6.918918918918919,
+      "sampling": {
+        "temperature": 0.0,
+        "max_tokens": 128
+      },
+      "text_sha256": "99f7730d509e2b9eac2878c313619f786a3b073a25c76e587033dcf5f5b453f7",
+      "text_excerpt": "```python\nfrom typing import List, Tuple\n\ndef merge_intervals(intervals: List[Tuple[int, int]]) -> List[Tuple[int, int]]:\n    \"\"\"Merge overlapping intervals and",
+      "repeat": 2
+    },
+    {
+      "workload": "decode",
+      "name": "prose-greedy",
+      "prompt_tokens": 26,
+      "generated_tokens": 128,
+      "ttft_s": 0.3744462910108268,
+      "total_s": 11.132852441005525,
+      "decode_tok_s": 11.897673151153814,
+      "reported_tok_s": 11.902425552277892,
+      "cached_tokens": 23,
+      "draft_tokens": 110,
+      "draft_tokens_accepted": 67,
+      "draft_acceptance_pct": 60.90909090909091,
+      "effective_tokens_per_round": 6.981818181818182,
+      "sampling": {
+        "temperature": 0.0,
+        "max_tokens": 128
+      },
+      "text_sha256": "edf73a4fca63cfc7fd3f95bf4afd18ced645823d2db79fcf0bf42c27f0caa9a0",
+      "text_excerpt": "A KV cache stores the key and value tensors for every token generated so far, so each new decoding step only needs to compute attention for the single newest to",
+      "repeat": 0
+    },
+    {
+      "workload": "decode",
+      "name": "prose-greedy",
+      "prompt_tokens": 26,
+      "generated_tokens": 128,
+      "ttft_s": 0.0032014059979701415,
+      "total_s": 10.282477770990226,
+      "decode_tok_s": 12.45223841202721,
+      "reported_tok_s": 12.453688272400184,
+      "cached_tokens": 26,
+      "draft_tokens": 139,
+      "draft_tokens_accepted": 68,
+      "draft_acceptance_pct": 48.92086330935252,
+      "effective_tokens_per_round": 5.525179856115107,
+      "sampling": {
+        "temperature": 0.0,
+        "max_tokens": 128
+      },
+      "text_sha256": "edf73a4fca63cfc7fd3f95bf4afd18ced645823d2db79fcf0bf42c27f0caa9a0",
+      "text_excerpt": "A KV cache stores the key and value tensors for every token generated so far, so each new decoding step only needs to compute attention for the single newest to",
+      "repeat": 1
+    },
+    {
+      "workload": "decode",
+      "name": "prose-greedy",
+      "prompt_tokens": 26,
+      "generated_tokens": 128,
+      "ttft_s": 0.0037075910076964647,
+      "total_s": 7.682925049011828,
+      "decode_tok_s": 16.668365064539774,
+      "reported_tok_s": 16.670683159539973,
+      "cached_tokens": 26,
+      "draft_tokens": 156,
+      "draft_tokens_accepted": 70,
+      "draft_acceptance_pct": 44.87179487179487,
+      "effective_tokens_per_round": 4.923076923076923,
+      "sampling": {
+        "temperature": 0.0,
+        "max_tokens": 128
+      },
+      "text_sha256": "edf73a4fca63cfc7fd3f95bf4afd18ced645823d2db79fcf0bf42c27f0caa9a0",
+      "text_excerpt": "A KV cache stores the key and value tensors for every token generated so far, so each new decoding step only needs to compute attention for the single newest to",
+      "repeat": 2
+    },
+    {
+      "workload": "decode",
+      "name": "reasoning-greedy",
+      "prompt_tokens": 42,
+      "generated_tokens": 128,
+      "ttft_s": 1.2944989110110328,
+      "total_s": 8.235340876999544,
+      "decode_tok_s": 18.441566689923953,
+      "reported_tok_s": 18.452259881049226,
+      "cached_tokens": 0,
+      "draft_tokens": 118,
+      "draft_tokens_accepted": 95,
+      "draft_acceptance_pct": 80.50847457627118,
+      "effective_tokens_per_round": 6.508474576271186,
+      "sampling": {
+        "temperature": 0.0,
+        "max_tokens": 128
+      },
+      "text_sha256": "d6cae50a8893f2d2dde44b232272c2636a225a0b8c888c6a6d94acc9160df5a2",
+      "text_excerpt": "Let's go step by step.\n\n**Initial counts:**\n- Red balls: 12\n- Blue balls: 8\n- Total: 20\n\n**After removing 5 red balls:**\n- Red: \\(12 - 5 = 7\\)\n- Blue: 8\n- Total",
+      "repeat": 0
+    },
+    {
+      "workload": "decode",
+      "name": "reasoning-greedy",
+      "prompt_tokens": 42,
+      "generated_tokens": 128,
+      "ttft_s": 0.0030432380008278415,
+      "total_s": 5.506911303004017,
+      "decode_tok_s": 23.256371426106455,
+      "reported_tok_s": 23.261797683250446,
+      "cached_tokens": 42,
+      "draft_tokens": 119,
+      "draft_tokens_accepted": 93,
+      "draft_acceptance_pct": 78.15126050420169,
+      "effective_tokens_per_round": 6.453781512605042,
+      "sampling": {
+        "temperature": 0.0,
+        "max_tokens": 128
+      },
+      "text_sha256": "d6cae50a8893f2d2dde44b232272c2636a225a0b8c888c6a6d94acc9160df5a2",
+      "text_excerpt": "Let's go step by step.\n\n**Initial counts:**\n- Red balls: 12\n- Blue balls: 8\n- Total: 20\n\n**After removing 5 red balls:**\n- Red: \\(12 - 5 = 7\\)\n- Blue: 8\n- Total",
+      "repeat": 1
+    },
+    {
+      "workload": "decode",
+      "name": "reasoning-greedy",
+      "prompt_tokens": 42,
+      "generated_tokens": 128,
+      "ttft_s": 0.013246647009509616,
+      "total_s": 4.021650255002896,
+      "decode_tok_s": 31.93291208119559,
+      "reported_tok_s": 31.939927296905175,
+      "cached_tokens": 42,
+      "draft_tokens": 121,
+      "draft_tokens_accepted": 98,
+      "draft_acceptance_pct": 80.99173553719008,
+      "effective_tokens_per_round": 6.347107438016528,
+      "sampling": {
+        "temperature": 0.0,
+        "max_tokens": 128
+      },
+      "text_sha256": "d6cae50a8893f2d2dde44b232272c2636a225a0b8c888c6a6d94acc9160df5a2",
+      "text_excerpt": "Let's go step by step.\n\n**Initial counts:**\n- Red balls: 12\n- Blue balls: 8\n- Total: 20\n\n**After removing 5 red balls:**\n- Red: \\(12 - 5 = 7\\)\n- Blue: 8\n- Total",
+      "repeat": 2
+    },
+    {
+      "workload": "prompt-cache",
+      "name": "repeat-4k",
+      "prompt_tokens": 4127,
+      "cold_prefill_tokens": 4127,
+      "warm_cached_tokens": 4127,
+      "warm_prefill_tokens": 0
+    },
+    {
+      "workload": "agent",
+      "name": "4-turn-tool-loop",
+      "turns": 1,
+      "prompt_tokens": 730,
+      "generated_tokens": 313,
+      "total_s": 23.63044084700232,
+      "mean_turn_s": 11.81520125699899,
+      "agent_tok_s": 13.245626775503267
+    }
+  ]
+}

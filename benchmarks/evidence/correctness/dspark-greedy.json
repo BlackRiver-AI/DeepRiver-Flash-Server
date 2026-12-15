@@ -1,0 +1,41 @@
+{
+  "code": {
+    "prompt": "Write a Python function `merge_intervals(intervals)` that merges overlapping intervals and returns the sorted result. Include type hints and a short docstring. Output only the code.",
+    "content": "```python\nfrom typing import List, Tuple\n\ndef merge_intervals(intervals: List[Tuple[int, int]]) -> List[Tuple[int, int]]:\n    \"\"\"Merge overlapping intervals and return them sorted by start.\"\"\"\n    if not intervals:\n        return []\n    sorted_intervals = sorted(intervals)\n    merged = [sorted_intervals[0]]\n    for start, end in sorted_intervals[1:]:\n        last_start, last_end = merged[-1]\n        if start <= last_end:\n            merged[-1] = (last_start, max(last_end, end))\n        else:\n            merged.append((",
+    "usage": {
+      "prompt_tokens": 41,
+      "completion_tokens": 128,
+      "cached_tokens": 41,
+      "draft_tokens": 117,
+      "draft_tokens_accepted": 100,
+      "completion_tokens_per_second": 30.61125907827138
+    },
+    "wall_s": 4.191738605499268
+  },
+  "prose": {
+    "prompt": "In two short paragraphs, explain why a KV cache makes autoregressive decoding cheaper on a unified-memory machine.",
+    "content": "A KV cache stores the key and value tensors for every token generated so far, so each new decoding step only needs to compute attention for the single newest token against the cached history instead of recomputing representations for the entire prefix. This turns per-step attention work from quadratic in sequence length into a linear scan over cached entries, and avoids redundant projections and other prefix computations, making each additional token much cheaper than a full forward pass over the whole sequence.\n\nOn a unified-memory machine, where CPU/GPU or accelerator share one physical memory pool, the cache's main cost is memory footprint and bandwidth rather than separate host-device copies.",
+    "usage": {
+      "prompt_tokens": 26,
+      "completion_tokens": 128,
+      "cached_tokens": 26,
+      "draft_tokens": 63,
+      "draft_tokens_accepted": 38,
+      "completion_tokens_per_second": 17.401066466691944
+    },
+    "wall_s": 7.36251425743103
+  },
+  "reasoning": {
+    "prompt": "A train leaves Paris at 09:00 at 120 km/h. Another leaves Lyon, 465 km away, at 10:00 at 180 km/h toward Paris. When and where do they meet? Give the answer only.",
+    "content": "11:30, 300 km from Paris",
+    "usage": {
+      "prompt_tokens": 53,
+      "completion_tokens": 9,
+      "cached_tokens": 53,
+      "draft_tokens": 6,
+      "draft_tokens_accepted": 6,
+      "completion_tokens_per_second": 13.441654970970664
+    },
+    "wall_s": 0.6752047538757324
+  }
+}

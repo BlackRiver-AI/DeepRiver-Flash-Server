@@ -1,0 +1,7 @@
+# correctness/greedy-equality.txt
+# Greedy output with and without DSpark speculation (temperature 0).
+# Paths and hostnames are sanitized by benchmarks/collect_evidence.py
+
+code: identical
+prose: identical
+reasoning: identical

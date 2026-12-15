@@ -1,0 +1,75 @@
+{
+  "provenance": {
+    "tag": "v0.1-baseline-prefill",
+    "timestamp": "2026-12-15T03:25:17+0000",
+    "git_commit": "2a9994d05b74fe6c8c091791777836cd6b04710a",
+    "git_describe": "v0.3-pre-filter-dirty",
+    "engine_version": [
+      "gufo version 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)"
+    ],
+    "engine_binary_sha256": "87b0a5776ccd73918a8ab662251a896362397941a138dab88ff6602c3afd0ad0",
+    "model_manifest_sha256": "936043a201f6af785b4e66e91ce157c0e25445bfed0f310efb998457caab46d4",
+    "server_cmdline": "/opt/deepriver/artifacts/v0.1/gufo serve llm --model /opt/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf --served-model-name blackriver-deepriver-flash-1214 --host 127.0.0.1 --port 8091 --context 1048576 --sessions 1 --log-level info --stream-experts --expert-cache-bytes 95830909871 --cache-disk /opt/deepriver/cache --cache-ram-bytes 4294967296 --cache-disk-bytes 34359738368 --think auto --reasoning-effort auto --speculative dspark --dspark-model /opt/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/DeepSeek-V4.1-Flash-1214-DSpark.gguf --mmproj /opt/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf",
+    "hostname": "<host>",
+    "kernel": "7.0.0-48-generic",
+    "distribution": "",
+    "machine": "x86_64",
+    "cpu": "AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S",
+    "hip_version": "7.15.26333-0000000"
+  },
+  "measurement": {
+    "phase": "prefill",
+    "decode_tokens": 128,
+    "repeats": 6,
+    "warmup": 2,
+    "agent_turns": 4,
+    "sampling": {
+      "temperature": 0.0,
+      "top_p": 1.0
+    },
+    "thinking": "disabled",
+    "cache_busting": "unique UUID prefix per prefill request"
+  },
+  "records": [
+    {
+      "workload": "prefill",
+      "name": "fresh-8192",
+      "requested_tokens": 8192,
+      "prompt_tokens": 8167,
+      "ttft_s": 10.095258891000412,
+      "total_s": 10.09908418499981,
+      "prefill_tok_s": 808.9936165263289,
+      "cached_tokens": 0
+    },
+    {
+      "workload": "prefill",
+      "name": "fresh-16384",
+      "requested_tokens": 16384,
+      "prompt_tokens": 16312,
+      "ttft_s": 18.842375863998313,
+      "total_s": 18.844199252998806,
+      "prefill_tok_s": 865.7082375247039,
+      "cached_tokens": 0
+    },
+    {
+      "workload": "prefill",
+      "name": "fresh-32768",
+      "requested_tokens": 32768,
+      "prompt_tokens": 32593,
+      "ttft_s": 35.29502336999576,
+      "total_s": 35.29781695899146,
+      "prefill_tok_s": 923.4446357586847,
+      "cached_tokens": 0
+    }
+  ],
+  "summary": {
+    "prefill": {
+      "values": [
+        808.9936165263289,
+        865.7082375247039,
+        923.4446357586847
+      ],
+      "median_tok_s": 865.7082375247039
+    }
+  }
+}

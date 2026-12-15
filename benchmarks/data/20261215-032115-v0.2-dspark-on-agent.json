@@ -1,0 +1,79 @@
+{
+  "provenance": {
+    "tag": "v0.2-dspark-on-agent",
+    "timestamp": "2026-12-15T03:21:15+0000",
+    "git_commit": "81ea56e82ba1f242ed9db457fb51645f7f2e4bf7",
+    "git_describe": "v0.1-baseline-2-g81ea56e-dirty",
+    "engine_version": [
+      "gufo version 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)"
+    ],
+    "engine_binary_sha256": "87b0a5776ccd73918a8ab662251a896362397941a138dab88ff6602c3afd0ad0",
+    "model_manifest_sha256": "936043a201f6af785b4e66e91ce157c0e25445bfed0f310efb998457caab46d4",
+    "server_cmdline": "/opt/deepriver/bin/gufo serve llm --model /opt/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf --served-model-name blackriver-deepriver-flash-1214 --host 127.0.0.1 --port 8091 --context 1048576 --sessions 1 --log-level info --stream-experts --expert-cache-bytes 95593956271 --cache-disk /opt/deepriver/cache --cache-ram-bytes 4294967296 --cache-disk-bytes 34359738368 --think auto --reasoning-effort auto --speculative dspark --dspark-model /opt/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/DeepSeek-V4.1-Flash-1214-DSpark.gguf --mmproj /opt/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf",
+    "hostname": "<host>",
+    "kernel": "7.0.0-48-generic",
+    "distribution": "",
+    "machine": "x86_64",
+    "cpu": "AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S",
+    "hip_version": "7.15.26333-0000000"
+  },
+  "measurement": {
+    "phase": "agent",
+    "decode_tokens": 128,
+    "repeats": 6,
+    "warmup": 2,
+    "agent_turns": 4,
+    "sampling": {
+      "temperature": 0.0,
+      "top_p": 1.0
+    },
+    "thinking": "disabled",
+    "cache_busting": "unique UUID prefix per prefill request"
+  },
+  "records": [
+    {
+      "workload": "agent",
+      "name": "4-turn-growing-chat",
+      "turns": 4,
+      "prompt_tokens": 721,
+      "generated_tokens": 324,
+      "total_s": 19.83789192698896,
+      "agent_tok_s": 16.33238053682539,
+      "per_turn": [
+        {
+          "turn": 0,
+          "prompt_tokens": 35,
+          "cached_tokens": 32,
+          "generated_tokens": 70,
+          "turn_s": 4.535127103998093,
+          "decode_tok_s": 15.949368843441944
+        },
+        {
+          "turn": 1,
+          "prompt_tokens": 124,
+          "cached_tokens": 105,
+          "generated_tokens": 87,
+          "turn_s": 5.575630822990206,
+          "decode_tok_s": 17.149167063142272
+        },
+        {
+          "turn": 2,
+          "prompt_tokens": 230,
+          "cached_tokens": 211,
+          "generated_tokens": 83,
+          "turn_s": 4.906981375999749,
+          "decode_tok_s": 18.667551406644023
+        },
+        {
+          "turn": 3,
+          "prompt_tokens": 332,
+          "cached_tokens": 313,
+          "generated_tokens": 84,
+          "turn_s": 4.820061452002847,
+          "decode_tok_s": 19.01210752185238
+        }
+      ]
+    }
+  ],
+  "summary": {}
+}
