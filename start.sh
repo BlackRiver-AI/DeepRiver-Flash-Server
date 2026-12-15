@@ -249,6 +249,33 @@ mkdir -p "$LOG_DIR" "$RUN_DIR" "$PROJECT_DIR/cache"
 
 say()  { printf '%s\n' "$*"; }
 
+# The engine links ROCm by rpath, but a large shared allocation only succeeds
+# when the process resolves the ROCm runtime libraries the way a login shell
+# does. A launcher started from a desktop application does not inherit that
+# search path, and the failure is a bare "decoder allocation failed" at session
+# creation. Put the path back here so the launcher is independent of the caller;
+# ROCM_LIB_PATHS overrides the discovery.
+if [[ -z "${ROCM_LIB_PATHS:-}" ]]; then
+  rocm_libs=()
+  for d in "${ROCM_PATH:-/opt/rocm}/lib"            "${ROCM_PATH:-/opt/rocm}"/core-*/lib            "${ROCM_PATH:-/opt/rocm}"/core-*/lib/llvm/lib; do
+    [[ -d "$d" ]] && rocm_libs+=("$d")
+  done
+else
+  read -r -a rocm_libs <<<"$ROCM_LIB_PATHS"
+fi
+if (( ${#rocm_libs[@]} )); then
+  joined=""
+  for d in "${rocm_libs[@]}"; do
+    [[ -d "$d" ]] || continue
+    case ":${LD_LIBRARY_PATH:-}:" in *":$d:"*) continue ;; esac
+    joined="${joined:+$joined:}$d"
+  done
+  if [[ -n "$joined" ]]; then
+    LD_LIBRARY_PATH="${joined}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LD_LIBRARY_PATH
+  fi
+fi
+
 # A context chosen for this start. It is applied after the configuration so it
 # always wins, and it is validated before the preflight sizes the KV budget. The
 # engine's configured maximum stays the default; this only lowers it for a start

@@ -13,6 +13,17 @@ contributes the patch series in `patches/` and the launcher, preflight,
 benchmark and validation tooling. The checkpoint is AtomicChat's quantization
 of DeepSeek's model.
 
+## [0.3.2] - 2026-12-15
+
+- `start.sh` provides the ROCm runtime library path itself. Started from an
+  application that does not inherit a login shell's `LD_LIBRARY_PATH`, session
+  creation failed with `decoder allocation failed` and the 1.4 GiB batch scratch
+  was never allocated; the same command from a terminal worked. The launcher now
+  prepends the discovered ROCm library directories (or `ROCM_LIB_PATHS`), so it no
+  longer depends on the caller. See `docs/KNOWN_ISSUES.md` DR-17.
+- An empty `CACHE_DISK` is the project cache again, as documented; the 0.3.1 fix
+  had made it mean "disabled", which silently turned the prompt cache off.
+
 ## [0.3.1] - 2026-12-15
 
 - `start.sh --context N` starts the engine with a smaller context than the

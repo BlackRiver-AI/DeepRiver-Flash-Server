@@ -26,6 +26,7 @@ a workflow or a number; **low** = cosmetic or bounded.
 | DR-14 | Adapter and MXFP8 validation covers a fixed task battery, not a corpus | medium | open, measured |
 | DR-15 | Decode throughput varies with cache warmth and draft acceptance | high | open, measured |
 | DR-16 | Prefill of a long new prompt is SSD-bound at about 15 MiB of expert reads per token | high | open, measured |
+| DR-17 | The launcher must provide the ROCm library path, or session creation fails | high | **fixed** in 0.3.2 |
 
 ---
 
@@ -343,3 +344,23 @@ length and cache residency, not as a single throughput figure.
 (cheaper quantisation of the routed experts is excluded by policy), better reuse
 across tokens in a batch, or prefetch that actually overlaps the reads. Nothing in
 this release changes it.
+
+## DR-17 — A launcher without the ROCm library path cannot create a session
+
+**Symptom.** Starting the engine from an application that does not inherit a
+login shell's `LD_LIBRARY_PATH` fails during session creation with
+`ds41: decoder allocation failed`, roughly 13 s after the model begins loading,
+while the identical command typed into a terminal succeeds. The log stops one
+line earlier than a successful start: the `batch scratch … 1400 MiB` allocation
+never happens.
+
+**Cause.** The 1.4 GiB batch scratch is a shared allocation that only succeeds
+when the process resolves the ROCm runtime libraries through the search path a
+login shell provides. The binary links ROCm by rpath, so it starts either way;
+without the path, the large allocation fails.
+
+**Fixed.** `start.sh` now prepends the discovered ROCm library directories
+(`$ROCM_PATH/lib`, `/opt/rocm/core-*/lib`, `/opt/rocm/core-*/lib/llvm/lib`, or
+`ROCM_LIB_PATHS`) to `LD_LIBRARY_PATH` when they are missing, so the launcher no
+longer depends on who started it. Verified by starting with `env -i` and a
+minimal environment: the scratch allocation now happens and the model loads.
