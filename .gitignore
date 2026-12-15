@@ -20,3 +20,6 @@ __pycache__/
 # Per-machine overrides (untracked)
 /config/deepriver.local.env
 /benchmarks/data/index.csv.tmp
+
+# Generated SDK export (recreated by cmake --install)
+/lib/

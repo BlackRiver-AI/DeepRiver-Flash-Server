@@ -51,7 +51,7 @@ from an adjacent rung.
 | 12 | Tool calling | pass (`benchmarks/data/features.json`) |
 | 13 | 32K prefill with Engram instrumentation | pass |
 | 14 | 1M context: allocation | pass |
-| 15 | 1M context: retrieval | **not validated** |
+| 15 | Long-context retrieval | **passed-with-limits**: single-fact retrieval at 16K, 65K, 130K and 260K (8/8); 512K and 1M untested |
 | 16 | Shutdown cleanliness | pass |
 | 17 | Capability matrix (10 surfaces) | pass (`benchmarks/data/features.json`) |
 
@@ -399,14 +399,32 @@ Status: **pass** for allocation, **not validated** for retrieval.
 
 ---
 
-## 13. 1M context: retrieval
+## 13. Long-context retrieval
 
-No command. No needle-in-a-haystack prompt beyond 32K tokens, no long-document
-QA, no recall measurement at 128K/256K/512K/1M was run.
+```sh
+python3 benchmarks/needle.py --sizes 16384,65536 --depths 0.1,0.5,0.9
+python3 benchmarks/needle.py --sizes 131072,262144 --depths 0.5
+```
 
-Status: **not validated**. Accepting `--context 1048576` proves the
-allocations exist; it does not prove the model retrieves anything from a
-million-token prompt. The largest prefill actually measured is 32,596 tokens.
+One unique access code is placed at a known depth in filler, the answer is
+greedy, there is one attempt and no retry.
+
+| context tokens | depths | result |
+| ---: | --- | --- |
+| 16,295 | 10%, 50%, 90% | 3/3 |
+| 65,142 | 10%, 50%, 90% | 3/3 |
+| 130,275 | 50% | 1/1 |
+| 260,528 | 50% | 1/1 |
+
+Observed: 8 of 8, with the codes reproduced exactly
+(`benchmarks/data/needle-64k.json`, `benchmarks/data/needle-256k.json`).
+Prefill at 65K measured 1,009 tok/s and at 130K 986 tok/s; decode at 130K
+measured 28.5 tok/s. Memory after the 256K probe: 118 GiB used, 4 GiB
+available, no swap growth.
+
+Status: **passed-with-limits**. This is single-fact retrieval at four sizes and
+three depths. It does not test multi-fact retrieval, ordering, position
+sensitivity, or the configured 1,048,576-token window, which remains untested.
 
 ---
 
@@ -494,4 +512,4 @@ tools/stats.py --from-log logs/deepriver.log
 
 Expect the warm medians to land inside the ranges in section 4 only if the
 expert cache has settled. The first few requests after a long prefill run at
-about 15–16 tok/s; see [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+about 55–75% of steady state while the cache settles after a process start; see [KNOWN_ISSUES.md](KNOWN_ISSUES.md).

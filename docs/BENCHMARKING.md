@@ -69,7 +69,7 @@ Consequences for any measurement:
 1. Discard warm-up runs unless you are explicitly measuring cold behaviour.
 2. Do not compare a warm number from one build with a cold number from another.
 3. Do not start measuring immediately after a 32K prefill; the next several
-   requests run at about 15–16 tok/s until the cache settles.
+   requests run at 55–75% of steady state until the cache settles (a process-start effect; a long prefill alone does not cause it).
 4. Record the phase (`warmup` or `measured`) with every record. The campaign
    does this per record, and the summary separates `cold_first_tok_s` from the
    warm median.

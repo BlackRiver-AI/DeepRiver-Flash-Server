@@ -244,6 +244,6 @@ Expect `/ready` to stay 503 for 92–102 s after a restart: the expert seed read
 | `no shard holds the Engram table` | wrong directory or an incomplete download |
 | load is very slow | the expert seed is reading 88.96 GiB; this is normal |
 | first long prompt stalls | wide-prefill mapping failed and fell back; check `wide_prefill_acquire` and host `MemAvailable` |
-| decode is ~15–16 tok/s after a long prompt | the expert cache is settling; see [KNOWN_ISSUES.md](KNOWN_ISSUES.md) DR-01 |
+| the first decodes of a session are 25–45% slower | the expert cache is settling after the process start; see [KNOWN_ISSUES.md](KNOWN_ISSUES.md) DR-01 |
 | `stop.sh` refuses | the pid was reused; inspect the printed command line |
 | `/metrics` has no expert-cache numbers | the summary is only written at shutdown |

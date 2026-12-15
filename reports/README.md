@@ -28,6 +28,7 @@ gufo version 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)
 | [0006 — Lazy vision upload](0006-lazy-vision.md) | `c642c4f` | `patches/0006-lazy-vision-upload.patch` | landed (v0.2) | 970,985,472 B (927 MiB) of device memory and 1,854–2,045 ms of identity hashing are no longer paid at load; the first image request pays them |
 | [Architecture audit](architecture-audit.md) | `7f9f301` | `0001` only | baseline record | V0.1: 19.07 / 18.96 / 18.58 tok/s warm decode, 383,728 ms cold load, 0 speculative tokens, 124,731.021964 ms wide map |
 | [StrixFold comparison](strixfold-comparison.md) | `7f9f301`…`c642c4f` | `0001..0006` | analysis | four technique families transferred or were already in the engine, one was adopted in a different shape, four did not transfer; the largest wins here (shard discovery, wide-workspace scheduling) are checkpoint-specific |
+| [V0.3 investigation](v03-investigation.md) | `e9cee39` (v0.2.0) | none (measurement) | investigation | host wait overlaps GPU work (97.5% GPU use during decode); no post-prefill decode cliff (35.7–38.4 tok/s after a 32K prefill); a 40 GiB cache collapses to 11.5 tok/s, so the margin is one cache size wide; draft 24–26 ms + verify 101 ms per 5-token cycle; single-fact retrieval 8/8 to 260K |
 | [Negative results](negative-results.md) | — | — | rejected experiments | FP32 widening of the drafter, the first single-stride BF16 kernel, `PREFILL_BATCH=4096` as a prefill speedup, and several imported techniques |
 
 ## Conventions used in every report

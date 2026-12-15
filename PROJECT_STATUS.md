@@ -76,6 +76,30 @@ The complete protocol is in `docs/BENCHMARKING.md`; the raw JSON records are in
    session, 1,048,576-token native context, optional DSpark and optional BF16
    vision.
 
+## V0.3 investigation (in progress, no accepted throughput patch yet)
+
+The first V0.3 measurement campaign re-scoped the roadmap; the evidence is in
+`reports/v03-investigation.md` and the JSON records named there.
+
+- Warm decode at v0.2.0 defaults, re-measured: code 35.95, prose 21.16,
+  reasoning 30.32 tok/s (median of six, two warm-ups). The v0.2.0 published
+  figures (34.06 / 21.62 / 31.65) are inside session-to-session variance, so no
+  improvement is claimed.
+- The "17 ms host wait per token" is latency, not an idle GPU: `rocm-smi`
+  sampled 97.5% median GPU use during a decode burst.
+- No post-prefill decode cliff: ten decodes immediately after a fresh 32K
+  prefill measured 35.7–38.4 tok/s. The cold-start effect is real and is the
+  first requests after a process start (55–75% of steady state).
+- Expert I/O is hidden at 89.1 GiB (99.5% hits, 4.2 MiB/token) and dominant at
+  40 GiB (87–91% hits, 270 MiB/token, 11.5 tok/s).
+- DSpark round: 24–26 ms drafter pass + 101 ms verification of five rows.
+  Multi-row verification costs 2.2× a one-row pass; this is the largest
+  measured inefficiency (new roadmap item P7).
+- Rejected in this campaign: recalibrated draft-cost priors (34.78 vs 38.80
+  tok/s) and `PREFILL_BATCH=4096` (805 vs 954 tok/s at 8K).
+- Long context: prefill 1,009 tok/s at 65K and 986 at 130K; decode 28.5 tok/s
+  at 130K; single-fact retrieval 8/8 at 16K–260K.
+
 ## Confirmed working
 
 - Loads the pinned 7-shard checkpoint with the Engram table in shard 3 of 7;
@@ -98,9 +122,9 @@ The complete protocol is in `docs/BENCHMARKING.md`; the raw JSON records are in
 ## Known issues
 
 - Decode depends on expert-cache residency. After a 32K prefill, the next
-  several requests run at about 15-16 tok/s until the cache settles.
-- Retrieval quality beyond 32K tokens has not been validated, despite the
-  1,048,576-token context allocation.
+  several requests run at 55-75% of steady state until the process-start cache settling finishes. Measurement in `reports/v03-investigation.md` shows a long prefill on a settled server does *not* cause this.
+- Single-fact retrieval is validated to 260K (8/8); multi-fact retrieval,
+  position sensitivity and the full 1,048,576-token window are not validated.
 - Sampled decoding under speculation is not proven distributionally
   equivalent; the RNG streams differ.
 - Vision was verified with a synthetic 64x64 image only.

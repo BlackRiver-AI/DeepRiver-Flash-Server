@@ -25,27 +25,35 @@ a workflow or a number; **low** = cosmetic or bounded.
 
 ---
 
-## DR-01 — Expert cache does not settle immediately after a long prefill
+## DR-01 — The first requests of a session run below steady state
 
-**Symptom.** After a 32K-token prefill, the next several requests decode at
-about 15–16 tok/s instead of the warm figures (19.75 tok/s without DSpark;
-34.06 code / 31.65 reasoning with DSpark). Throughput recovers as the cache
-repopulates.
+**Symptom.** The first decode requests after a process start decode at about
+55–75% of the warm figures: measured 27.8 tok/s code, 13.7 tok/s prose and
+21.3 tok/s reasoning on the first request of a session, against 36.0 / 21.2 /
+30.3 warm (`benchmarks/data/20261215-053434-v0.3-baseline.json`). Throughput
+recovers within a few requests as the cache settles on the workload.
 
-**Impact.** The first agent turn after a large context load feels slow. A
-benchmark that starts measuring immediately after a long prefill reports a
-number 2x below the steady state, and a naive comparison between two runs can
-be off by more than the effect being tested.
+**Correction.** Earlier revisions of this page, and of the README, blamed a
+long prefill. That was wrong. `benchmarks/regression_probe.py` runs ten decodes
+immediately after a fresh 32K prefill and measures 35.7–38.4 tok/s with no
+recovery ramp; see `reports/v03-investigation.md` §3. The effect is the process
+start, not the prefill.
 
-**Why.** The expert cache holds 89.3 GiB (95,907,853,231 B) of a 123.00 GiB
-routed-expert set. A 32K prefill routes across enough experts that the working
-set is displaced; the class-LRU policy needs several requests to re-establish
-residency. During warm decode the log reports 99.2–99.9% route hits,
-1.45–6.35 MiB SSD read per token, 25–46% of reads prefetched, and 1.0–19.6 ms
-host wait per token. Those are the settled numbers, not the post-prefill ones.
+**Impact.** The first agent turn of a session is 25–45% slower than the rest.
+A benchmark that starts measuring immediately after a load reports a number
+well below steady state, and two runs can differ by more than the effect being
+tested.
 
-**Workaround.** Discard the first request after a long prefill, or run 2
-warm-up requests before measuring. This is what `benchmarks/campaign.py` does
+**Why.** The cache is seeded at load from the built-in global expert ranking
+(11,124 of 15,360 experts, 72%), not from this workload's routing. The first
+requests admit the experts the workload actually uses; until that converges,
+some routes miss and each miss reads a full expert (≈8.2 MB). At the production
+cache size the steady state is 99.5% route hits and 4.2 MiB read per token;
+shrinking the cache to 40 GiB takes the same workload to 87–91% hits and
+270 MiB per token (`reports/v03-investigation.md` §5).
+
+**Workaround.** Discard the first two requests after a process start before
+measuring, which is what `benchmarks/campaign.py` does (`--warmup 2`). This is what `benchmarks/campaign.py` does
 (`--warmup 2`). For interactive use, accept the slow first turn; nothing is
 misconfigured.
 

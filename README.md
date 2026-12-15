@@ -369,7 +369,7 @@ V0.1 is the pre-patch baseline build; V0.2 is this patch series. The gain from D
 | prose | 14.33 | 19.43 | 15.26 |
 | reasoning | 15.13 | 19.32 | 23.52 |
 
-**Decode throughput is residency-sensitive.** After a long 32K prefill the next several requests run at roughly 15–16 tok/s until the expert cache settles; the warm table above is post-settlement. The cold rows are not a different engine, only a different cache state, and prose with DSpark is the worst case because low acceptance pays drafter cost without enough accepted tokens.
+**Decode throughput is residency-sensitive.** The cold rows above are the first request after a process start, before the expert cache has settled on the workload; they are not a different engine, only a different cache state. A long prefill on a settled server does not reproduce them: ten decodes immediately after a fresh 32K prefill measured 35.7-38.4 tok/s. Prose is the worst case because low acceptance pays the drafter cost without enough accepted tokens.
 
 ### Fresh prefill (unique prompt, no cache)
 
@@ -1009,7 +1009,7 @@ Six patches, applied in order by `scripts/prepare-source.sh`. Each subsection st
 ### Remaining limitations
 
 - 1M context is allocated and accepted; retrieval beyond 32K tokens is not validated.
-- Decode throughput is residency-sensitive; 15–16 tok/s is normal until the cache settles after a long prefill.
+- Decode throughput is residency-sensitive: the first requests after a process start run at 55-75% of steady state while the cache settles. A long prefill alone does not cause this.
 - Sampled speculative decoding is not proven distributionally equivalent.
 - Vision is verified only with a synthetic 64×64 image.
 - Disk prompt cache writes about 12 MB per short request.

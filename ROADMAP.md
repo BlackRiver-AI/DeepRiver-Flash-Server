@@ -14,11 +14,15 @@ The reference machine, measurement protocol and known limitations are in
 | --- | --- | --- |
 | P0 | DSpark BF16 grouped projection | Done, measured |
 | P1 | Persistent wide prefill workspace | Done, measured |
-| P2 | Expert read synchronisation and double buffering | Next, not started |
-| P3 | Engram AIO / `O_DIRECT` | Proposed, not started |
+| P2 | Expert read synchronisation and double buffering | Re-scoped by measurement: host wait overlaps GPU work; the lever is prefetch coverage and the 89 GiB cache margin |
+| P3 | Engram AIO / `O_DIRECT` | Deprioritised: 7.3-7.5 us/row, 0.00 ms exposed wait |
 | P4 | 256-token prompt checkpoints | Proposed, not started |
-| P5 | Startup mapping and expert-seed overlap | Proposed, not started |
-| P6 | Adaptive draft gating | Proposed, not started |
+| P5 | Startup mapping and expert-seed overlap | Open: 92-102 s load, first requests at 55-75% of steady state |
+| P6 | Adaptive draft gating | Already implemented upstream (acceptance EMA, cost model, probing, learned confidence); the cost is in multi-row verification |
+| P7 | Multi-row expert verification efficiency | New, measured: five rows cost 2.2x a one-row pass |
+
+The measurements behind this table are in
+[`reports/v03-investigation.md`](reports/v03-investigation.md).
 
 ---
 
@@ -83,12 +87,23 @@ figures in the server log.
 
 ## P2. Expert read synchronisation and double buffering
 
-**Status:** next. Not started.
+**Status:** re-scoped. See [`reports/v03-investigation.md`](reports/v03-investigation.md).
 
-**Problem.** Warm decode still waits on expert I/O. During measured warm
-decode the engine reports 99.2-99.9% route hits but 1.45-6.35 MiB of SSD reads
-per token, 25-46% of reads prefetched, and 1.0-19.6 ms of host wait per token.
-The host wait is time the GPU is not fed.
+**Correction.** The premise of this item was that the 1.0-19.6 ms "host wait
+per token" is time the GPU is not fed. It is not: sampling `rocm-smi` during a
+decode burst shows 97.5% median GPU utilisation while the engine reports
+17.5 ms/token of host wait. The host blocks on the route copy, which is queued
+behind GPU work, so the wait is a latency and not an idle GPU.
+
+**What the measurements do support.** Expert I/O is hidden at the production
+cache size but with almost no margin: at 89.1 GiB the workload runs at 99.5%
+route hits, 4.2 MiB/token and 31-39 tok/s; at 40 GiB the same workload drops to
+87-91% hits, 270 MiB/token and 11.5 tok/s. The useful work here is prefetch
+coverage (63-72% today) and graceful behaviour when the working set stops
+fitting, not the route copy.
+
+**Problem.** Warm decode still reads 1.45-6.35 MiB of SSD per token and 25-46%
+of reads are not prefetched. Raising coverage widens the cache margin.
 
 **Proposed approach.** Separate read completion from layer compute. Use two or
 more cache slots per expert read so the next layer's transfers can be in
