@@ -1,0 +1,35 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{yml,yaml,json,md}]
+indent_size = 2
+
+[*.{c,cc,cpp,cxx,h,hpp,hh,hip}]
+indent_size = 4
+
+[CMakeLists.txt]
+indent_size = 4
+
+[*.cmake]
+indent_size = 4
+
+[*.{sh,bash}]
+indent_size = 2
+
+[*.patch]
+# Patches are generated diffs; their context lines must not be rewritten.
+trim_trailing_whitespace = false
+
+[*.md]
+# Two trailing spaces are a Markdown hard line break.
+trim_trailing_whitespace = false
+
+[Makefile]
+indent_style = tab

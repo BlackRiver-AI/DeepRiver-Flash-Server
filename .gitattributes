@@ -1,0 +1,41 @@
+# Normalize text to LF in the working tree and in the repository.
+* text=auto eol=lf
+
+# Binary model, binary and archive formats. Never diff or convert these.
+*.gguf binary
+*.safetensors binary
+*.bin binary
+*.so binary
+*.so.* binary
+*.a binary
+*.o binary
+*.pt binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+
+# Text formats that must keep LF even on Windows checkouts.
+*.patch text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.env text eol=lf
+*.cmake text eol=lf
+
+# Build products, runtime state and local evidence are not part of an export.
+/artifacts/ export-ignore
+/build/ export-ignore
+/bin/ export-ignore
+/cache/ export-ignore
+/deps/ export-ignore
+/logs/ export-ignore
+/run/ export-ignore
+/bench/results/ export-ignore
+/vendor/gufo export-ignore
+*.log export-ignore
+*.pyc export-ignore
+__pycache__/ export-ignore

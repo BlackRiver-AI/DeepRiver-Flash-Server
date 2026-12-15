@@ -143,10 +143,13 @@ def main() -> int:
     probe = subprocess.run([os.path.join(ROOT, "bin", "gufo"), "--version"],
                            capture_output=True, text=True, check=False)
     version = probe.stdout or probe.stderr
-    commit = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"],
-                            capture_output=True, text=True, check=False).stdout
-    write("provenance.txt", [version, f"git HEAD {commit}"],
-          "Engine version string and the commit that produced the evidence.")
+    upstream = ""
+    pin = os.path.join(ROOT, "vendor", "UPSTREAM")
+    if os.path.exists(pin):
+        upstream = next((line for line in open(pin) if line.startswith("commit=")), "")
+    write("provenance.txt", [version, upstream],
+          "Engine version string and the pinned upstream commit. The git commit "
+          "of each benchmark record is in its own JSON provenance block.")
     return 0
 
 

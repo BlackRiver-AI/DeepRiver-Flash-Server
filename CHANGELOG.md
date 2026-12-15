@@ -1,0 +1,147 @@
+# Changelog
+
+All notable changes to BlackRiver DeepRiver Flash Server are recorded here.
+
+The format follows Keep a Changelog 1.1.0. Versions follow Semantic
+Versioning 2.0.0. Every measurement below was taken on the reference machine
+described in `PROJECT_STATUS.md`; a figure that does not exist is written as
+"not measured yet" rather than estimated.
+
+Scope note: the inference engine is upstream Gufo (MIT), pinned at commit
+`adb90a3618869d27ec94d10908324d899527f7b2` (version 0.42.0). BlackRiver
+contributes the patch series in `patches/` and the launcher, preflight,
+benchmark and validation tooling. The checkpoint is AtomicChat's quantization
+of DeepSeek's model.
+
+## [0.2.0] - 2026-12-15
+
+Five changes on top of the 0.1.0 baseline, one patch each. Tag `v0.2.0`; the
+figures below are the measurements recorded for this release.
+
+### Measured results for this line
+
+Warm decode (median of six runs, 128 generated tokens, greedy, temperature 0,
+thinking disabled, expert cache settled):
+
+| Workload | 0.1.0 baseline | 0.2.0 without DSpark | 0.2.0 with DSpark |
+| --- | --- | --- | --- |
+| code | 19.07 tok/s | 19.75 tok/s | 34.06 tok/s |
+| prose | 18.96 tok/s | 19.69 tok/s | 21.62 tok/s |
+| reasoning | 18.58 tok/s | 19.42 tok/s | 31.65 tok/s |
+
+Fresh prefill (unique prompt, no cache) with DSpark: 8,171 prompt tokens at
+863.7 tok/s; 16,314 at 917.4 tok/s; 32,596 at 930.9 tok/s. Without DSpark:
+8,166 at 885.1 tok/s; 16,312 at 943.9 tok/s; 32,593 at 950.7 tok/s.
+
+Load completed in 91,687 ms and 101,981 ms in two measured runs. The expert
+seed cached 11,124 of 11,161 experts (99.7%) from 88.96 GiB in 79.51 s, of
+which 61.64 s was mapping and 17.87 s reading. After load: RSS 96,678 MiB,
+host MemAvailable 4,872 MiB, GPU device used 107,494 MiB of 114,688 MiB.
+
+### Added
+
+- Support BF16 DSpark grouped attention output projection
+  (`patches/0002-dspark-bf16-grouped-projection.patch`). The drafter's
+  grouped attention output projection runs as one batched kernel that reads
+  each BF16 weight row once for all drafted tokens, while preserving the
+  single-token kernel's per-token summation order. Measured effect of the
+  release line, not of this patch in isolation: warm code 34.06 tok/s with
+  DSpark versus 19.75 without; prose 21.62 versus 19.69; reasoning 31.65
+  versus 19.42. Greedy output with DSpark is byte-identical to the same
+  binary with speculation disabled.
+- Engram row-read instrumentation
+  (`patches/0005-engram-io-instrumentation.patch`), enabled with
+  `DS41_ENGRAM_STATS=1`. A 17.7K-token prompt read 783,264 rows (107.6 MiB)
+  at 7.32-7.50 us/row of read CPU and 0.63 us/row of dequantization, with
+  0.00 ms host wait. This is observable instrumentation; no throughput
+  change is claimed.
+- Lazy vision upload
+  (`patches/0006-lazy-vision-upload.patch`). The 972,208,064 B (927 MiB) BF16
+  vision tower is uploaded on the first image request instead of during
+  startup. The load-time saving is not measured yet.
+
+### Changed
+
+- Persist and prewarm the wide prefill workspace
+  (`patches/0003-wide-prefill-persistent-mapping.patch`). The workspace is
+  mapped during `make_activations`, before the expert cache is seeded, and is
+  retained across consecutive agent turns. First-acquire map time fell from
+  124,731.021964 ms in 0.1.0 to 0.055 ms in 0.2.0. The 0.1.0 engine unmapped
+  the rows after every prefill (23-120 ms per unmap); 0.2.0 keeps the mapping
+  until idle expiry or memory pressure. End-to-end prefill effect is not
+  isolated.
+- Quantize the BF16 Markov drafter W2 to Q4 at load
+  (`patches/0004-markov-drafter-bf16-q4.patch`). The loader now distinguishes
+  BF16 from FP16 before quantizing. Isolated throughput and memory effect:
+  not measured yet.
+
+### Fixed
+
+- The BF16 grouped attention output projection of the DSpark drafter is
+  accepted and executed; the 0.1.0 engine had no batched BF16 path for that
+  layout.
+- The wide prefill workspace is no longer unmapped and remapped between long
+  agent turns; it is released on explicit idle expiry or when a later acquire
+  needs the memory.
+- The Markov drafter W2 is read with the correct BF16 interpretation instead
+  of being reinterpreted as FP16.
+- Vision is uploaded at most once, on first use, through `std::call_once`.
+- Engram row reads can be counted and timed without changing the decode path
+  when `DS41_ENGRAM_STATS` is unset.
+
+### Known issues
+
+- The 1,048,576-token context is allocated and accepted, but retrieval quality
+  beyond 32K tokens has not been validated.
+- Decode throughput depends strongly on expert-cache residency. After a 32K
+  prefill the next several requests run at about 15-16 tok/s until the cache
+  settles; the warm figures above are post-settlement.
+- Sampled decoding (for example temperature 0.8, seed 42) produces different
+  text with and without speculation because the RNG streams differ. It is not
+  proven distributionally equivalent.
+- Vision was verified with a synthetic 64x64 image only.
+- The server runs a single session (`--sessions 1`); there is no batching.
+- The disk prompt cache writes about 12 MB per short request.
+
+## [0.1.0] - 2026-12-14
+
+The baseline: the checkpoint loads and serves on one `gfx1151` machine.
+
+### Added
+
+- Initial server on the pinned Gufo engine: `BlackRiver DeepRiver Flash
+  Server: 1214 on gfx1151`.
+- Content-based Engram discovery in the loader
+  (`patches/0001-loader-content-based-engram-discovery.patch`). The patched
+  engine reads GGUF headers, finds the single table-only shard holding
+  `per_layer_token_embd.weight`, and supports both the upstream layout (table
+  last) and the AtomicChat layout (table in shard 3 of 7).
+- Pinned upstream record and submodule: `Record vendor/gufo as a pinned
+  submodule`.
+- Isolated build dependencies and a reproducible patch application:
+  `Prepare isolated deps, fix patch series, verify CMake configure`.
+- Memory profiles `safe`, `balanced`, `performance` and `maximum`, plus the
+  conservative validation configuration: `Add balanced/performance/maximum
+  profiles and the initial validation config`.
+- Verified `gfx1151` build installed as `bin/gufo`, reporting
+  `gufo version 0.42.0-deepriver
+  (adb90a3618869d27ec94d10908324d899527f7b2)`:
+  `Build gfx1151 engine and record the verified binary`.
+- Full-stack default: native 1,048,576-token context, DSpark, BF16 vision,
+  streamed experts and a cache calculated from live memory:
+  `Default to the full stack at calculated maximum memory`.
+- Analysis and statistics tools made executable: `Make the analysis and stats
+  tools executable`.
+- Preflight, budget, start/stop and benchmark tooling.
+
+### Fixed
+
+- Replaced upstream's assumption that the Engram table is the last shard with
+  content-based discovery; ambiguous or inconsistent splits are rejected.
+- The coexistence refusal now explains itself with live numbers and next
+  steps: `Explain the coexistence refusal with live numbers and next steps`.
+
+### Measured baseline
+
+Warm decode (median of six runs, 128 generated tokens, greedy, temperature 0):
+code 19.07 tok/s, prose 18.96 tok/s, reasoning 18.58 tok/s.

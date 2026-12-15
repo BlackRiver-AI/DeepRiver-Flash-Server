@@ -1,0 +1,125 @@
+name: Bug report
+description: Report a reproducible defect in the server, engine build, or tooling.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report security vulnerabilities here. See SECURITY.md and use
+        GitHub's private vulnerability reporting.
+
+        Remove hostnames, usernames, home paths, tokens and prompt content from
+        every field before submitting.
+
+  - type: input
+    id: engine-version
+    attributes:
+      label: Engine version
+      description: Output of `bin/gufo --version`.
+      placeholder: gufo version 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)
+    validations:
+      required: true
+
+  - type: input
+    id: commit
+    attributes:
+      label: Repository commit
+      description: Output of `git rev-parse HEAD` or the short hash.
+      placeholder: 96e7068
+    validations:
+      required: true
+
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware
+      description: CPU/APU, GPU and unified memory size.
+      placeholder: AMD Ryzen AI MAX+ PRO 395, Radeon 8060S (gfx1151), 128 GB unified memory
+    validations:
+      required: true
+
+  - type: input
+    id: rocm
+    attributes:
+      label: ROCm / HIP version
+      description: Output of `hipconfig --version` or the contents of `/opt/rocm/.info/version`.
+      placeholder: 7.15.26333-0000000
+    validations:
+      required: true
+
+  - type: dropdown
+    id: configuration
+    attributes:
+      label: Configuration
+      description: Which configuration was active?
+      options:
+        - Default full stack (config/deepriver.env, maximum profile)
+        - Validation configuration (config/deepriver.validation.env, 32K, safe)
+        - Custom profile or configuration file
+    validations:
+      required: true
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Sanitized configuration
+      description: Paste the relevant settings. Replace absolute paths with placeholders, and remove tokens and hostnames.
+      render: shell
+      placeholder: |
+        CONTEXT=1048576
+        SESSIONS=1
+        MEMORY_PROFILE=maximum
+        DSPARK_ENABLED=1
+        VISION_ENABLED=1
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The exact commands, in order, starting from a known state.
+      placeholder: |
+        1. scripts/prepare-source.sh
+        2. scripts/build.sh
+        3. ./start.sh --yes --wait
+        4. curl ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Include the exit code and whether the process crashed, hung, or returned wrong output.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs
+      description: The relevant tail of `logs/deepriver.log`, or the preflight JSON. Remove paths, hostnames and prompt content.
+      render: shell
+
+  - type: checkboxes
+    id: scrubbed
+    attributes:
+      label: Sanitization checklist
+      options:
+        - label: I removed home paths, hostnames and usernames from this report.
+          required: true
+        - label: I removed tokens, API keys, passwords and prompt content.
+          required: true
+        - label: I did not attach model files, prompt caches or unredacted logs.
+          required: true
+        - label: I searched existing issues for the same problem.
+          required: true

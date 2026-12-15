@@ -1,5 +1,5 @@
 # provenance.txt
-# Engine version string and the commit that produced the evidence.
+# Engine version string and the pinned upstream commit. The git commit of each benchmark record is in its own JSON provenance block.
 # Paths and hostnames are sanitized by benchmarks/collect_evidence.py
 
 gufo version 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)
@@ -20,4 +20,4 @@ Built extensions:
   excluded qwen4_35b_a3b 0.1.0 (src/models/qwen4_35b_a3b): not selected in explicit mode
   excluded qwen_image_21 0.1.0 (src/models/qwen_image_21): not selected in explicit mode
   excluded yue2 0.1.0 (src/models/yue2): not selected in explicit mode
-git HEAD a561499ffed150ea1722b36c77ed068aa406e3ab
+commit=adb90a3618869d27ec94d10908324d899527f7b2

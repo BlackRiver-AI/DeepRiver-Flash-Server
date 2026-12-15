@@ -1,0 +1,149 @@
+name: Performance report
+description: Report a measured performance result or a regression, with the benchmark record.
+title: "[performance] "
+labels: ["performance"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A performance report is only useful with its conditions. Fill in every
+        field, attach the raw JSON record produced by `benchmarks/campaign.py`,
+        and do not report a single best run.
+
+        Remove hostnames, usernames, home paths, tokens and prompt content
+        before submitting.
+
+  - type: dropdown
+    id: workload
+    attributes:
+      label: Workload
+      description: Which measured workload is this?
+      options:
+        - code generation (greedy)
+        - prose generation (greedy)
+        - reasoning (greedy)
+        - fresh prefill
+        - prompt-cache reuse
+        - agentic multi-turn
+        - vision
+        - other (describe below)
+    validations:
+      required: true
+
+  - type: input
+    id: prompt-tokens
+    attributes:
+      label: Prompt length (tokens)
+      description: The prompt_tokens value reported by the server, not the requested length.
+      placeholder: "16314"
+    validations:
+      required: true
+
+  - type: input
+    id: generated-tokens
+    attributes:
+      label: Generated tokens
+      description: The completion_tokens value, or 0 for a prefill-only measurement.
+      placeholder: "128"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: cache-state
+    attributes:
+      label: Expert-cache state
+      description: Was the expert cache cold, settling, or fully warm?
+      options:
+        - Cold (fresh restart, cache not settled)
+        - Settling (first requests after a long prefill)
+        - Warm (cache settled)
+        - Unknown
+    validations:
+      required: true
+
+  - type: dropdown
+    id: warm-or-cold
+    attributes:
+      label: Warm or cold run
+      description: Distinguish a first request from a repeated warm request.
+      options:
+        - Cold first request
+        - Warm request
+        - Not applicable (prefill only)
+    validations:
+      required: true
+
+  - type: input
+    id: tok-s
+    attributes:
+      label: Measured tokens/s
+      description: Median of the measured runs. Put min and max in the next field.
+      placeholder: "930.9"
+    validations:
+      required: true
+
+  - type: input
+    id: tok-s-range
+    attributes:
+      label: Min-max tokens/s
+      placeholder: "928.4-931.7"
+
+  - type: textarea
+    id: conditions
+    attributes:
+      label: Conditions
+      description: Context, sessions, memory profile, expert-cache size, DSpark state, acceptance rate, cache hit rate, and whether the prompt was cache-busted.
+      render: text
+      placeholder: |
+        context: 1048576
+        sessions: 1
+        profile: maximum
+        expert cache: 95897853231 B
+        dspark: on, acceptance 89.5%
+        cache_prompt: false, unique prompt
+        temperature: 0, top_p: 1.0, thinking disabled
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Engine version and commit
+      description: The output of `bin/gufo --version` and `git rev-parse HEAD`.
+    validations:
+      required: true
+
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware and ROCm version
+      description: CPU/APU, GPU (gfx target), memory, ROCm/HIP version.
+    validations:
+      required: true
+
+  - type: textarea
+    id: benchmark-json
+    attributes:
+      label: Benchmark JSON
+      description: Paste the sanitized JSON record here, or attach the file after opening the issue. The raw file is preferred.
+      render: json
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: protocol
+    attributes:
+      label: Protocol checklist
+      options:
+        - label: I used the protocol in docs/BENCHMARKS.md (two warm-up runs discarded, six measured runs, median with min and max).
+          required: true
+        - label: I fixed temperature at 0 and disabled thinking for a decode comparison.
+          required: true
+        - label: I stated whether the result is warm or cold and whether DSpark was on.
+          required: true
+        - label: I attached or pasted the benchmark JSON record produced by the campaign harness.
+          required: true
+        - label: I removed personal paths, hostnames, usernames, tokens and prompt content.
+          required: true
+        - label: I am not extrapolating this result to hardware or workloads I did not measure.
+          required: true

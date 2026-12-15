@@ -1,0 +1,152 @@
+# Project status
+
+Always-current summary. Measurements are from the reference machine; unmeasured
+items say so. Nothing here is a promise.
+
+## Versions and commits
+
+- **Current stable:** v0.2.0 (`v0.2.0`, branch `main`), 2026-12-15.
+- **Previous release:** v0.1.0 (`v0.1.0` / `v0.1-baseline`), 2026-12-14.
+- **Development branch:** `v0.2-optimization` (equal to `main` at release).
+- **Latest development commit:** `Upload the vision tower on first image
+  request` (branch tip; run `git log -1` for the current hash).
+- **Engine:** upstream Gufo 0.42.0, commit
+  `adb90a3618869d27ec94d10908324d899527f7b2`, plus patches 0001-0006.
+  `bin/gufo --version` reports `gufo version 0.42.0-deepriver
+  (adb90a3618869d27ec94d10908324d899527f7b2)`.
+- **Served model name:** `blackriver-deepriver-flash-1214`.
+
+## Reference machine
+
+AMD Ryzen AI MAX+ PRO 395 (16 cores / 32 threads, one NUMA node), AMD Radeon
+8060S integrated GPU at `gfx1151`, 128 GB unified memory (114,688 MiB reported
+usable device memory), Samsung SSD 990 EVO Plus 4 TB NVMe, Ubuntu 26.04.1 LTS,
+kernel 7.0.0-48-generic, ROCm/HIP 7.15.26333-0000000 with AMD clang 23.0.0git.
+Hostname and user paths are deliberately omitted.
+
+## Best verified benchmark results
+
+Warm decode: median of six runs, 128 generated tokens, greedy, temperature 0,
+thinking disabled, expert cache settled. Min-max is for the 0.2.0 DSpark run.
+
+| Workload | 0.1.0 baseline | 0.2.0 no DSpark | 0.2.0 DSpark | 0.2.0 DSpark min-max |
+| --- | --- | --- | --- | --- |
+| code | 19.07 tok/s | 19.75 tok/s | **34.06 tok/s** | 28.115-34.146 |
+| prose | 18.96 tok/s | 19.69 tok/s | **21.62 tok/s** | 21.077-21.765 |
+| reasoning | 18.58 tok/s | 19.42 tok/s | **31.65 tok/s** | 30.916-31.823 |
+
+Fresh prefill, unique prompt, no cache:
+
+| Prompt tokens | 0.1.0 baseline | 0.2.0 no DSpark | 0.2.0 DSpark |
+| --- | --- | --- | --- |
+| 8,167 / 8,166 / 8,171 | 809.0 tok/s | 885.1 tok/s | 863.7 tok/s |
+| 16,312 (all three) | 865.7 tok/s | 943.9 tok/s | 917.4 tok/s |
+| 32,593 / 32,593 / 32,596 | 923.4 tok/s | 950.7 tok/s | 930.9 tok/s |
+
+Cold first request with DSpark (cache not settled): code 22.45 tok/s, prose
+15.26 tok/s, reasoning 23.52 tok/s. Cold and warm figures are not comparable.
+
+Prompt cache, 4,132-token prompt repeated: cold 4,132 prompt tokens prefilled;
+warm 4,132 of 4,132 restored from RAM cache, 0 prefilled, 0.6 ms restore.
+DSpark draft acceptance: code 89-96%, reasoning 79-87%, prose 44-61%.
+
+Load: 91,687 ms and 101,981 ms in two runs. Expert seed: 11,124 of 11,161
+experts (99.7%) from 88.96 GiB in 79.51 s (61.64 s map, 17.87 s read). After
+load: RSS 96,678 MiB, host MemAvailable 4,872 MiB, GPU used 107,494 MiB of
+114,688 MiB.
+
+The complete protocol is in `docs/BENCHMARKING.md`; the raw JSON records are in
+`benchmarks/data/` and the sanitized log excerpts in `benchmarks/evidence/`.
+
+## Architecture in five lines
+
+1. Upstream Gufo 0.42.0 at a pinned commit, patched by a six-patch series; the
+   inference kernels are not reimplemented here.
+2. DeepSeek V4.1 Flash 1214: 40 layers, 384 routed experts per layer, all 384
+   preserved, 6 routed plus 1 shared per token.
+3. The 103.00 GiB IQ4_NL Engram table lives on the SSD and is read by 4-gram
+   rows; it is never resident.
+4. Routed experts stream from NVMe through a GPU-accessible cache of
+   95,907,853,231 B (89.3 GiB) under the measured configuration.
+5. One HTTP process serves OpenAI and Anthropic APIs on loopback with one
+   session, 1,048,576-token native context, optional DSpark and optional BF16
+   vision.
+
+## Confirmed working
+
+- Loads the pinned 7-shard checkpoint with the Engram table in shard 3 of 7;
+  content-based discovery also supports the upstream table-last layout.
+- Warm and cold decode on code, prose and reasoning workloads.
+- Fresh prefill up to 32,596 tokens.
+- RAM prompt-cache restore (4,132 of 4,132 tokens, 0.6 ms).
+- Four-turn growing chat: 324 generated tokens in 19.84 s, 16.33 tok/s end to
+  end; per-turn cached/total 32/35, 105/124, 211/230, 313/332.
+- DSpark with byte-identical greedy output versus the same binary with
+  speculation disabled.
+- Lazy vision upload and one synthetic 64x64 image request.
+- The 10-surface capability matrix passes: health, ready, models, chat,
+  streaming, native reasoning, tool calls, vision, Anthropic `/v1/messages`
+  and prompt-cache reuse (`benchmarks/data/features.json`).
+- Engram row-read statistics with `DS41_ENGRAM_STATS=1`.
+- `1,048,576`-token context is allocated and accepted; retrieval beyond 32K is
+  **not** validated.
+
+## Known issues
+
+- Decode depends on expert-cache residency. After a 32K prefill, the next
+  several requests run at about 15-16 tok/s until the cache settles.
+- Retrieval quality beyond 32K tokens has not been validated, despite the
+  1,048,576-token context allocation.
+- Sampled decoding under speculation is not proven distributionally
+  equivalent; the RNG streams differ.
+- Vision was verified with a synthetic 64x64 image only.
+- Single session only; no batching.
+- The disk prompt cache writes about 12 MB per short request.
+- Isolated impact of the Markov drafter Q4 quantization and of lazy vision on
+  load time is not measured yet.
+
+## Current optimisation priorities
+
+- **P2, next:** expert read synchronisation and double buffering. Target the
+  measured 1.0-19.6 ms host wait per token at 1.45-6.35 MiB SSD read/token.
+- **P3:** Engram AIO / `O_DIRECT`. Target the measured 7.32-7.50 us/row read
+  CPU and the page-cache pressure during long prompts.
+- **P4:** 256-token prompt checkpoints. Target recomputation after divergent
+  agent turns.
+- **P5:** startup mapping and expert-seed overlap. Target the measured
+  91,687-101,981 ms load.
+- **P6:** adaptive draft gating. Per-request EMA of accepted/proposed tokens;
+  stop drafting below a threshold and fall back to exact plain decode.
+
+`ROADMAP.md` has the problem, approach, expected benefit, risk and acceptance
+evidence for each item. Nothing is promised.
+
+## Latest technical reports
+
+The engineering record is indexed in `reports/README.md`; reports 0001-0006 are
+published at this commit (`0001-engram-shard-discovery.md`,
+`0002-dspark-bf16-grouped.md`, `0003-wide-prefill-workspace.md`,
+`0004-markov-drafter-q4.md`, `0005-engram-instrumentation.md`,
+`0006-lazy-vision.md`). The published evidence bundle is
+`benchmarks/evidence/correctness/` (greedy and sampled records on both builds),
+`benchmarks/evidence/v0.1/` and `benchmarks/evidence/v0.2/` (sanitized
+server-log excerpts), and `benchmarks/data/features.json` (capability matrix);
+`docs/METRICS.md` documents the counters.
+
+## Latest benchmark files
+
+- `benchmarks/data/20261215-032222-v0.2-dspark-on-prefill.json`
+- `benchmarks/data/20261215-032115-v0.2-dspark-on-agent.json`
+- `benchmarks/data/20261215-032046-v0.2-dspark-on-warm.json`
+- `benchmarks/data/index.csv` (every record, append-only)
+- `benchmarks/evidence/` (sanitized log excerpts cited by the reports)
+
+## Next recommended engineering tasks
+
+1. Implement P2 behind a configuration switch and run the warm-decode campaign
+   with byte-identical greedy checks.
+2. Publish the v0.2.0 summary report under `reports/` with the P2 baseline
+   before changing the expert path again.
+3. Measure the isolated effect of the Markov drafter Q4 quantization and lazy
+   vision, both currently "not measured yet".
+4. Validate retrieval beyond 32K tokens before making any long-context claim.
