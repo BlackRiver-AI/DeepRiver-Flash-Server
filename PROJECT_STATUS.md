@@ -112,9 +112,13 @@ The first V0.3 measurement campaign re-scoped the roadmap; the evidence is in
   Clean campaign after the change: code 34.21, prose 21.51, reasoning 33.07
   tok/s against 35.95 / 21.16 / 30.32 before it
   (`benchmarks/data/20261215-073620-v0.3-final.json`).
-- Remaining limit: IQ1_M dequantisation throughput, 165 GB/s gate/up and
-  117 GB/s down against 203 GB/s for IQ2_XXS. Reaching that would cut
-  verification from 104 to ~86 ms and take code decode from ~39 to ~45 tok/s.
+- Phase II corrects the Phase I limit: measured per **weight**, gate/up is at
+  parity with IQ2_XXS (800.5 vs 804.9 G weights/s) and the GB/s gap was a
+  units artifact. Only the down projection is behind (526.6 vs 622.7, 15%).
+- The IQ1_M task kernel uses 70 VGPRs with **zero spills**, so register
+  pressure is not the problem.
+- Next experiment: read the IQ1 codebook from global memory for the short-K
+  down launch instead of staging 8 KiB per block. Written but unmeasured.
 - Report: `reports/v03-p7-verification.md`.
 
 ## Confirmed working

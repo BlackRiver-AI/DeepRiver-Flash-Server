@@ -1,6 +1,6 @@
 diff -ruN a/src/models/deepseek41flash/extension.cmake b/src/models/deepseek41flash/extension.cmake
---- a/src/models/deepseek41flash/extension.cmake	2026-12-15 07:32:29.609400775 +0000
-+++ b/src/models/deepseek41flash/extension.cmake	2026-12-15 07:32:29.733399242 +0000
+--- a/src/models/deepseek41flash/extension.cmake	2026-12-15 08:00:41.174196861 +0000
++++ b/src/models/deepseek41flash/extension.cmake	2026-12-15 08:00:41.297027549 +0000
 @@ -182,6 +182,8 @@
    LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
  _deepseek41flash_test(checkpoint_size "cpu;cache"
@@ -11,8 +11,8 @@ diff -ruN a/src/models/deepseek41flash/extension.cmake b/src/models/deepseek41fl
                        hc_state_pass mmq_typed)
    _deepseek41flash_test(${name} "hip;gpu;rdna35;quality"
 diff -ruN a/src/models/deepseek41flash/extension.json b/src/models/deepseek41flash/extension.json
---- a/src/models/deepseek41flash/extension.json	2026-12-15 07:32:29.609462411 +0000
-+++ b/src/models/deepseek41flash/extension.json	2026-12-15 07:32:29.734455856 +0000
+--- a/src/models/deepseek41flash/extension.json	2026-12-15 08:00:41.174284306 +0000
++++ b/src/models/deepseek41flash/extension.json	2026-12-15 08:00:41.298138811 +0000
 @@ -255,6 +255,13 @@
          "hip"
        ],
@@ -29,7 +29,7 @@ diff -ruN a/src/models/deepseek41flash/extension.json b/src/models/deepseek41fla
    "licenses": [
 diff -ruN a/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp b/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp
 --- a/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp	2026-12-14 22:47:06.721497162 +0000
-+++ b/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp	2026-12-15 07:32:29.732208457 +0000
++++ b/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp	2026-12-15 08:00:41.294274724 +0000
 @@ -1586,14 +1586,30 @@
        return launch_group<kType, U, true, 2, false, kHoistGu>(
            w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
@@ -65,8 +65,8 @@ diff -ruN a/src/models/deepseek41flash/kernels/rocm/ds41_expert_gemv.hip.cpp b/s
            w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
 diff -ruN a/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp b/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp
 --- a/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp	1970-01-01 00:00:00.000000000 +0000
-+++ b/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp	2026-12-15 07:32:29.735427070 +0000
-@@ -0,0 +1,293 @@
++++ b/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp	2026-12-15 08:00:41.299182766 +0000
+@@ -0,0 +1,299 @@
 +// Routed-expert verification width benchmark.
 +//
 +// DSpark verifies several drafted rows in one target pass. The grouped expert
@@ -314,15 +314,21 @@ diff -ruN a/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp b/src/
 +                  t.type, dw, dw, droute, 10.0f, expert_bytes, d_plan, slots,
 +                  rows, dx, K, 6, d_out, M, K);
 +          };
-+          for (int i = 0; i < 3; ++i)
++          for (int i = 0; i < 4; ++i)
 +            grouped();
-+          (void)hipEventRecord(start, 0);
-+          constexpr int kIters = 12;
-+          for (int i = 0; i < kIters; ++i)
-+            grouped();
-+          (void)hipEventRecord(stop, 0);
-+          (void)hipEventSynchronize(stop);
-+          const double ms = Milliseconds(start, stop) / kIters;
++          (void)hipDeviceSynchronize();
++          /* Minimum of five batches: the GPU clock drifts across a run, and a
++           * mean would fold that drift into the comparison. */
++          constexpr int kIters = 4, kBatches = 5;
++          double ms = 1e9;
++          for (int b = 0; b < kBatches; ++b) {
++            (void)hipEventRecord(start, 0);
++            for (int i = 0; i < kIters; ++i)
++              grouped();
++            (void)hipEventRecord(stop, 0);
++            (void)hipEventSynchronize(stop);
++            ms = std::min(ms, Milliseconds(start, stop) / kIters);
++          }
 +          const bool exact =
 +              BitExact(d_out, d_ref, static_cast<std::size_t>(slots) * M);
 +          all_exact = all_exact && exact;

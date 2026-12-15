@@ -225,3 +225,81 @@ patterns rather than random routing only. Our harness already carried the three
 patterns (shared, partial, disjoint); the libosmos methodology prompted the
 distinct-expert count to be reported per case and compared against the
 production per-layer time, which is what refuted §3's premise.
+
+---
+
+# Phase II — IQ1_M decoder analysis
+
+**Result:** the Phase I conclusion that IQ1_M lags IQ2_XXS by 23% was a units
+error. Measured per weight, gate/up is at parity; only the down projection is
+behind, by 15%.
+
+## 10. GB/s was the wrong metric for gate/up
+
+Verification reads a different number of bytes for the same number of weights
+depending on the quantization (IQ1_M 56 B per 256 weights, IQ2_XXS 66 B), so
+the effective GB/s of the two types is not comparable. Measuring both types in
+one process, min of five batches:
+
+| shape | type | ms | **G weights/s** | GB/s |
+| --- | --- | ---: | ---: | ---: |
+| gate/up | IQ1_M | 0.8842 | **800.5** | 165 |
+| gate/up | IQ2_XXS | 0.8794 | **804.9** | 203 |
+| down | IQ1_M | 0.6720 | **526.6** | 117 |
+| down | IQ2_XXS | 0.5683 | **622.7** | 159 |
+
+Gate/up is within 0.5% of IQ2_XXS. The 165-versus-203 GB/s "gap" that Phase I
+chased does not exist; it was IQ1_M reading 15% fewer bytes for the same work.
+The down projection is genuinely 15% behind and is the only real target here.
+
+At 800 G weights/s and one FMA per weight, gate/up runs at ~8% of this GPU's
+FP32 FMA peak, because the real routing gives one column per expert and the
+loop is bound by the 56 B weight read plus the decode, not by arithmetic.
+
+## 11. Instruction-level evidence: no spills
+
+gfx1151 assembly for the IQ1_M task kernel at the width verification uses
+(`expert_group_task_kernel<29, 1, true, 6, true>`, `--save-temps=obj`):
+
+| resource | value |
+| --- | ---: |
+| VGPRs | 70 |
+| SGPRs | 91 |
+| private segment (spill) | **0 bytes** |
+
+That kills the register-pressure hypothesis and explains §9.2: the sequenced
+gate/up variant was slower because the kernel was never spilling, and
+interleaving gives the scheduler two independent decodes to overlap.
+
+## 12. Why the down projection is behind
+
+Down reads a different activation row per slot (`slots_per_x = 1`) where
+gate/up shares one row across six slots, and its reduction is shorter: K =
+2304 is nine 256-value blocks against twenty for gate/up. Every block also
+stages the 8 KiB IQ1 codebook into LDS, which is amortised over nine
+iterations instead of twenty.
+
+The candidate that follows is to read the codebook from global memory (L2
+resident) for short-K launches instead of staging it per block. That variant
+was written, but the pointer swap did not reach the inner loop before the
+session ended, so **it is unmeasured** and is recorded here as the next
+experiment rather than as a result.
+
+## 13. Rejected: peeling single-slot groups at narrow widths
+
+Verification routes to ~30 distinct experts across 30 slots, so every plan
+group has exactly one slot. The engine already peels such groups onto the
+ungrouped kernel above 8 columns; testing the same peel at 5-6 columns gave no
+consistent direction (gate/up 30 distinct 0.978 vs 1.015 ms in one pair, down
+0.596 vs 0.568 in the same pair), all inside the ±10% process-to-process
+variance. Rejected.
+
+## 14. Measurement change
+
+The harness now reports the **minimum of five timing batches** instead of one
+long mean. Process-to-process variance on this machine is ~10% (GPU clocks at
+start-up), and within a process the min-of-batches is stable to ~2%. Comparisons
+in this section are single-process, both types in one run.
+
+Evidence: `benchmarks/data/p7-expert-verify-minbatch.jsonl` (84 cases, 0
+mismatches).
