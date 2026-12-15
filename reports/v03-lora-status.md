@@ -63,12 +63,67 @@ ds41: lora .../Uncensored-LoRA.gguf: compatible rank=1 alpha=1.000 scale=1.000
 PASS
 ```
 
+## 2b. Engram targets are dense projections, not the table
+
+`v41_decode.cpp` applies `engram_kv` as `linear(d, l->engram_kv, d->engram_in,
+d->engram_kv, n)` followed by `ds41_v41_engram_gate`. The adapter's two
+`engram_kv` sites therefore target a **dense 6144 x 25600 projection**, on the
+same execution path as the attention output and shared down projections. They
+are not the SSD-backed IQ4_NL lookup table, which this work never touches. That
+removes the largest suspected blocker: three of the four target classes are
+dense, and only `ffn_down_exps` is streamed.
+
+## 2c. Low-rank execution kernel (patch 0009)
+
+`kernels/rocm/ds41_lora.{h,hip.cpp}` — `ds41_lora_apply()`:
+
+```
+t[i]  = sum_j a[i*k + j] * x[j]          (one thread per i, sequential j)
+y[m] += scale * sum_i b[m*r + i] * t[i]  (one thread per m, sequential i)
+```
+
+Layout is the adapter's own: GGUF `lora_a` [k, r] and `lora_b` [r, n] are r rows
+of k and n rows of r, which is the conventional `delta = B @ A` for a base
+weight [k, n]. Both loops carry `#pragma clang fp reassociate(off)` and use
+`__builtin_fmaf`, so the device result is bit-identical to a single-threaded
+reference written in the same order. Caller-owned device scratch of `rank`
+floats is reused across sites; no synchronization and no allocation in the
+kernel.
+
+`tests/lora_apply_test.cpp` compares against an independent CPU reference at
+**0 ULP** (memcmp), not a tolerance:
+
+| case | n | k | ranks |
+| --- | ---: | ---: | --- |
+| attention output | 5120 | 8192 | 1, 2, 4 |
+| shared down | 5120 | 2304 | 1, 2, 4 |
+| Engram KV | 25600 | 6144 | 1, 2, 4 |
+| odd sizes | 37 | 19 | 1, 2, 4 |
+
+All exact. It also checks that scale 0 leaves `y` untouched and that rank 0 is
+rejected. The first version failed every case because the reference omitted the
+initial `y` the delta is added to — the harness caught it immediately, which is
+what it is for.
+
+## 2d. Validator hardening
+
+- The per-site table is now invocation-local (it was `static`, which carried one
+  adapter's sites into the next probe and was not safe for concurrent loads).
+- Duplicate halves, non-F32 adapter tensors, non-finite alpha or scale, and
+  **heterogeneous ranks across sites** are rejected with a message. The
+  adapter's rank is taken once and every site must agree; per-target ranks are
+  not supported yet and are refused rather than silently mis-scaled.
+- Tensors that look like adapter halves but bind to nothing are counted as
+  unknown targets (fatal); tensors that are not halves at all are counted as
+  ignored and reported.
+- The real-model test still passes, and the base checkpoint is still rejected.
+
 ## 3. What remains before execution
 
-1. **Rank-1 delta execution.** For rank 1 the delta is `scale * b (a · x)`: one
-   dot product and one rank-1 update per site. It needs a HIP kernel for the
-   attention output projection and both down projections, plus a per-expert
-   variant for `ffn_down_exps` where the expert index selects `a`/`b`.
+1. ~~Rank-1 delta execution~~ — **done** for dense shapes by patch 0009
+   (`ds41_lora_apply`), including general rank. Still missing: the per-expert
+   variant for `ffn_down_exps`, and wiring the kernel into the decoder at each
+   site.
 2. **Expert streaming.** `ffn_down_exps` weights are streamed, never resident,
    so the delta must be applied in the expert kernel (before the output is
    written) or folded into the staged row on admission. Folding into the row
