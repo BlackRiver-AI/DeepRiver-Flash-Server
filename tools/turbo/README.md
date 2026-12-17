@@ -64,7 +64,7 @@ python3 tools/turbo/trace_histogram.py --trace /tmp/calib.trace \
 
 # 2. Numerical sensitivity on representative layers (stage 1)
 /tmp/opencode/brquant measure \
-  --source "/opt/models/DeepSeek-V4.1-Flash-1214-Native-Lossless" \
+  --source "$HOME/llama.cpp/GGUF Files/DeepSeek-V4.1-Flash-1214-Native-Lossless" \
   --layers 0,13,26,39 --experts 4 --threads 24 \
   --types MXFP4,IQ3_XXS,IQ2_XS,IQ2_XXS,IQ2_S,IQ1_M,IQ1_S \
   --out artifacts/v0.4-turbo/measure-stage1.json
@@ -96,12 +96,12 @@ split quickly by:
 
 ```sh
 /tmp/opencode/brquant assemble \
-  --native "/opt/models/DeepSeek-V4.1-Flash-1214-Native-Lossless" \
-  --mixed  "/opt/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/IQ2_XXS" \
+  --native "$HOME/llama.cpp/GGUF Files/DeepSeek-V4.1-Flash-1214-Native-Lossless" \
+  --mixed  "$HOME/llama.cpp/GGUF Files/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/IQ2_XXS" \
   --plan artifacts/v0.4-turbo/plan-delta.json \
-  --out "/opt/models/DeepSeek-V4.1-Flash-1214-Turbo" --threads 16
+  --out "$HOME/llama.cpp/GGUF Files/DeepSeek-V4.1-Flash-1214-Turbo" --threads 16
 cp artifacts/v0.4-turbo/turbo.expert-histogram \
-  "/opt/models/DeepSeek-V4.1-Flash-1214-Turbo/DeepSeek-V4.1-Flash-1214-Turbo-00001-of-00009.gguf.expert-histogram"
+  "$HOME/llama.cpp/GGUF Files/DeepSeek-V4.1-Flash-1214-Turbo/DeepSeek-V4.1-Flash-1214-Turbo-00001-of-00009.gguf.expert-histogram"
 ```
 
 `plan-delta.json` starts from the existing mixed checkpoint's per-layer types

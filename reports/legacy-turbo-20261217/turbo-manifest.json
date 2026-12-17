@@ -1,0 +1,333 @@
+{
+  "schema": "deepriver-turbo-manifest-v1",
+  "name": "DeepRiver-V4.1-Flash-Turbo (candidate)",
+  "native": "/opt/models/DeepSeek-V4.1-Flash-1214-Native-Lossless",
+  "mixed": "/opt/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/IQ2_XXS",
+  "dense": "native MXFP8/BF16/F32 shard hardlinked unchanged",
+  "layer_plan": [
+    {
+      "layer": 0,
+      "gate_up": "IQ1_M",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 1,
+      "gate_up": "IQ1_M",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 2,
+      "gate_up": "IQ1_M",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 3,
+      "gate_up": "IQ1_M",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 4,
+      "gate_up": "IQ1_M",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 5,
+      "gate_up": "IQ1_M",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 6,
+      "gate_up": "IQ1_M",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 7,
+      "gate_up": "IQ1_M",
+      "down": "IQ2_XXS"
+    },
+    {
+      "layer": 8,
+      "gate_up": "IQ1_M",
+      "down": "IQ2_XXS"
+    },
+    {
+      "layer": 9,
+      "gate_up": "IQ1_M",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 10,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ2_XXS"
+    },
+    {
+      "layer": 11,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 12,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 13,
+      "gate_up": "IQ1_M",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 14,
+      "gate_up": "IQ1_M",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 15,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 16,
+      "gate_up": "IQ1_M",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 17,
+      "gate_up": "IQ2_XS",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 18,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ2_XXS"
+    },
+    {
+      "layer": 19,
+      "gate_up": "IQ2_XS",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 20,
+      "gate_up": "IQ1_M",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 21,
+      "gate_up": "IQ1_M",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 22,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ2_XXS"
+    },
+    {
+      "layer": 23,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ2_XS"
+    },
+    {
+      "layer": 24,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 25,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ2_XXS"
+    },
+    {
+      "layer": 26,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ2_XS"
+    },
+    {
+      "layer": 27,
+      "gate_up": "IQ2_XS",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 28,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ2_XXS"
+    },
+    {
+      "layer": 29,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 30,
+      "gate_up": "IQ1_M",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 31,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 32,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 33,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ2_XS"
+    },
+    {
+      "layer": 34,
+      "gate_up": "IQ2_XS",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 35,
+      "gate_up": "IQ2_XS",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 36,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 37,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 38,
+      "gate_up": "IQ2_XS",
+      "down": "IQ3_XXS"
+    },
+    {
+      "layer": 39,
+      "gate_up": "MXFP4",
+      "down": "MXFP4"
+    }
+  ],
+  "tensor_sources": {
+    "blk.0.ffn_gate_exps.weight": "mixed-copy",
+    "blk.0.ffn_up_exps.weight": "mixed-copy",
+    "blk.0.ffn_down_exps.weight": "mixed-copy",
+    "blk.1.ffn_gate_exps.weight": "mixed-copy",
+    "blk.1.ffn_up_exps.weight": "mixed-copy",
+    "blk.1.ffn_down_exps.weight": "mixed-copy",
+    "blk.2.ffn_gate_exps.weight": "mixed-copy",
+    "blk.2.ffn_up_exps.weight": "mixed-copy",
+    "blk.2.ffn_down_exps.weight": "mixed-copy",
+    "blk.3.ffn_gate_exps.weight": "mixed-copy",
+    "blk.3.ffn_up_exps.weight": "mixed-copy",
+    "blk.3.ffn_down_exps.weight": "mixed-copy",
+    "blk.4.ffn_gate_exps.weight": "mixed-copy",
+    "blk.4.ffn_up_exps.weight": "mixed-copy",
+    "blk.4.ffn_down_exps.weight": "mixed-copy",
+    "blk.5.ffn_gate_exps.weight": "mixed-copy",
+    "blk.5.ffn_up_exps.weight": "mixed-copy",
+    "blk.5.ffn_down_exps.weight": "mixed-copy",
+    "blk.6.ffn_gate_exps.weight": "mixed-copy",
+    "blk.6.ffn_up_exps.weight": "mixed-copy",
+    "blk.6.ffn_down_exps.weight": "mixed-copy",
+    "blk.7.ffn_gate_exps.weight": "mixed-copy",
+    "blk.7.ffn_up_exps.weight": "mixed-copy",
+    "blk.7.ffn_down_exps.weight": "mixed-copy",
+    "blk.8.ffn_gate_exps.weight": "mixed-copy",
+    "blk.8.ffn_up_exps.weight": "mixed-copy",
+    "blk.8.ffn_down_exps.weight": "mixed-copy",
+    "blk.9.ffn_gate_exps.weight": "mixed-copy",
+    "blk.9.ffn_up_exps.weight": "mixed-copy",
+    "blk.9.ffn_down_exps.weight": "mixed-copy",
+    "blk.10.ffn_gate_exps.weight": "mixed-copy",
+    "blk.10.ffn_up_exps.weight": "mixed-copy",
+    "blk.10.ffn_down_exps.weight": "mixed-copy",
+    "blk.11.ffn_gate_exps.weight": "mixed-copy",
+    "blk.11.ffn_up_exps.weight": "mixed-copy",
+    "blk.11.ffn_down_exps.weight": "mixed-copy",
+    "blk.12.ffn_gate_exps.weight": "mixed-copy",
+    "blk.12.ffn_up_exps.weight": "mixed-copy",
+    "blk.12.ffn_down_exps.weight": "mixed-copy",
+    "blk.13.ffn_gate_exps.weight": "mixed-copy",
+    "blk.13.ffn_up_exps.weight": "mixed-copy",
+    "blk.13.ffn_down_exps.weight": "mixed-copy",
+    "blk.14.ffn_gate_exps.weight": "mixed-copy",
+    "blk.14.ffn_up_exps.weight": "mixed-copy",
+    "blk.14.ffn_down_exps.weight": "mixed-copy",
+    "blk.15.ffn_gate_exps.weight": "mixed-copy",
+    "blk.15.ffn_up_exps.weight": "mixed-copy",
+    "blk.15.ffn_down_exps.weight": "mixed-copy",
+    "blk.16.ffn_gate_exps.weight": "mixed-copy",
+    "blk.16.ffn_up_exps.weight": "mixed-copy",
+    "blk.16.ffn_down_exps.weight": "mixed-copy",
+    "blk.17.ffn_gate_exps.weight": "mixed-copy",
+    "blk.17.ffn_up_exps.weight": "mixed-copy",
+    "blk.17.ffn_down_exps.weight": "mixed-copy",
+    "blk.18.ffn_gate_exps.weight": "mixed-copy",
+    "blk.18.ffn_up_exps.weight": "mixed-copy",
+    "blk.18.ffn_down_exps.weight": "mixed-copy",
+    "blk.19.ffn_gate_exps.weight": "mixed-copy",
+    "blk.19.ffn_up_exps.weight": "mixed-copy",
+    "blk.19.ffn_down_exps.weight": "mixed-copy",
+    "blk.20.ffn_gate_exps.weight": "mixed-copy",
+    "blk.20.ffn_up_exps.weight": "mixed-copy",
+    "blk.20.ffn_down_exps.weight": "mixed-copy",
+    "blk.21.ffn_gate_exps.weight": "mixed-copy",
+    "blk.21.ffn_up_exps.weight": "mixed-copy",
+    "blk.21.ffn_down_exps.weight": "mixed-copy",
+    "blk.22.ffn_gate_exps.weight": "mixed-copy",
+    "blk.22.ffn_up_exps.weight": "mixed-copy",
+    "blk.22.ffn_down_exps.weight": "mixed-copy",
+    "blk.23.ffn_gate_exps.weight": "mixed-copy",
+    "blk.23.ffn_up_exps.weight": "mixed-copy",
+    "blk.23.ffn_down_exps.weight": "mixed-copy",
+    "blk.24.ffn_gate_exps.weight": "mixed-copy",
+    "blk.24.ffn_up_exps.weight": "mixed-copy",
+    "blk.24.ffn_down_exps.weight": "mixed-copy",
+    "blk.25.ffn_gate_exps.weight": "mixed-copy",
+    "blk.25.ffn_up_exps.weight": "mixed-copy",
+    "blk.25.ffn_down_exps.weight": "mixed-copy",
+    "blk.26.ffn_gate_exps.weight": "mixed-copy",
+    "blk.26.ffn_up_exps.weight": "mixed-copy",
+    "blk.26.ffn_down_exps.weight": "mixed-copy",
+    "blk.27.ffn_gate_exps.weight": "mixed-copy",
+    "blk.27.ffn_up_exps.weight": "mixed-copy",
+    "blk.27.ffn_down_exps.weight": "mixed-copy",
+    "blk.28.ffn_gate_exps.weight": "mixed-copy",
+    "blk.28.ffn_up_exps.weight": "mixed-copy",
+    "blk.28.ffn_down_exps.weight": "mixed-copy",
+    "blk.29.ffn_gate_exps.weight": "mixed-copy",
+    "blk.29.ffn_up_exps.weight": "mixed-copy",
+    "blk.29.ffn_down_exps.weight": "mixed-copy",
+    "blk.30.ffn_gate_exps.weight": "mixed-copy",
+    "blk.30.ffn_up_exps.weight": "mixed-copy",
+    "blk.30.ffn_down_exps.weight": "mixed-copy",
+    "blk.31.ffn_gate_exps.weight": "mixed-copy",
+    "blk.31.ffn_up_exps.weight": "mixed-copy",
+    "blk.31.ffn_down_exps.weight": "mixed-copy",
+    "blk.32.ffn_gate_exps.weight": "mixed-copy",
+    "blk.32.ffn_up_exps.weight": "mixed-copy",
+    "blk.32.ffn_down_exps.weight": "mixed-copy",
+    "blk.33.ffn_gate_exps.weight": "mixed-copy",
+    "blk.33.ffn_up_exps.weight": "mixed-copy",
+    "blk.33.ffn_down_exps.weight": "mixed-copy",
+    "blk.34.ffn_gate_exps.weight": "mixed-copy",
+    "blk.34.ffn_up_exps.weight": "mixed-copy",
+    "blk.34.ffn_down_exps.weight": "mixed-copy",
+    "blk.35.ffn_gate_exps.weight": "mixed-copy",
+    "blk.35.ffn_up_exps.weight": "mixed-copy",
+    "blk.35.ffn_down_exps.weight": "mixed-copy",
+    "blk.36.ffn_gate_exps.weight": "mixed-copy",
+    "blk.36.ffn_up_exps.weight": "mixed-copy",
+    "blk.36.ffn_down_exps.weight": "mixed-copy",
+    "blk.37.ffn_gate_exps.weight": "mixed-copy",
+    "blk.37.ffn_up_exps.weight": "mixed-copy",
+    "blk.37.ffn_down_exps.weight": "mixed-copy",
+    "blk.38.ffn_gate_exps.weight": "mixed-copy",
+    "blk.38.ffn_up_exps.weight": "mixed-copy",
+    "blk.38.ffn_down_exps.weight": "brquant",
+    "blk.39.ffn_gate_exps.weight": "native-copy",
+    "blk.39.ffn_up_exps.weight": "native-copy",
+    "blk.39.ffn_down_exps.weight": "native-copy"
+  },
+  "expert_gib": 126.595,
+  "total_gib": 136.113
+}

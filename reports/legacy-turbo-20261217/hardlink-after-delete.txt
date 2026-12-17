@@ -1,0 +1,8 @@
+date=2026-12-17T18:08:07+00:00
+deleted=/opt/models/DeepSeek-V4.1-Flash-1214-Turbo
+66306 143146508 1 10219053056 2026-12-17 09:11:28.341816653 +0000 /opt/models/DeepSeek-V4.1-Flash-1214-Native-Lossless/DeepSeek-V4.1-Flash-1214-Lossless-MXFP4-MXFP8-00001-of-00009.gguf
+sha256_native_dense_after=573a8674ad96899307bf4d84c803c6f414aa6831c7f94f15e0dcc24aa4dcfa43
+ls: cannot access '/opt/models/DeepSeek-V4.1-Flash-1214-Turbo': No such file or directory
+DeepSeek-V4.1-Flash-1214-Lossless-MXFP4-MXFP8-00001-of-00009.gguf
+DeepSeek-V4.1-Flash-1214-Lossless-MXFP4-MXFP8-00002-of-00009.gguf
+DeepSeek-V4.1-Flash-1214-Lossless-MXFP4-MXFP8-00003-of-00009.gguf

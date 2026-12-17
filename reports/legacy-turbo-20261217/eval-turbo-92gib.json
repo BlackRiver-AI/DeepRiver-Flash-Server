@@ -1,0 +1,37 @@
+{
+  "schema": "deepriver-turbo-eval-v1",
+  "candidate": "DeepRiver-V4.1-Flash-Turbo",
+  "context": 32768,
+  "expert_cache_gib": 92,
+  "draft_model": "DeepSeek-V4.1-Flash-1214-DSpark-IQ2XS.gguf (4.31 GiB resident)",
+  "ocean128": {
+    "generated": 128,
+    "decode_ms": 10261.4,
+    "decode_tps": 12.47,
+    "draft_accepted": 80,
+    "draft_proposed": 102,
+    "finish": "length"
+  },
+  "code64": {
+    "generated": 64,
+    "decode_ms": 5371.8,
+    "decode_tps": 11.91,
+    "draft_accepted": 47,
+    "draft_proposed": 55,
+    "finish": "length"
+  },
+  "expert_cache_total": {
+    "route_hits_pct": 95.6,
+    "read_mib_per_token": 84.03,
+    "host_wait_ms_per_token": 51.63,
+    "allocated_gib": 92.0,
+    "prefetched_gib": 13.06
+  },
+  "coding_eval": {
+    "passed": 9,
+    "total": 13,
+    "tasks": 3,
+    "detail": "palindrome 5/5, merge-intervals 0/4 (strict list-vs-tuple assertion), max-subarray 4/4"
+  },
+  "seed": "cached 11193 of 11205 experts (11013 ranked) from 91.79 GiB in 125.32 s"
+}
