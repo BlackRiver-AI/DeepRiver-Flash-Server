@@ -133,3 +133,40 @@ residency and each five-row verification runs on the slower MXFP4 GEMV, so it
 loses. Native DSpark stays off in `config/deepriver.native-perf.env` until a
 faster MXFP4 GEMV and the batched prefill kernel exist. This does **not** affect
 the mixed checkpoint, where DSpark remains a measured large win.
+
+## v0.4 campaign II measurements (2026-12-17)
+
+### Kernel improvement: branchless E2M1 (patch 0023)
+
+Synthetic MXFP4 expert GEMV, bit-exact throughout:
+
+| shape | before | after | gain |
+|---|---:|---:|---:|
+| gate/up, 1 row | 54.5 GB/s | **266.3 GB/s** | 4.9x |
+| down, 1 row | 60.3 GB/s | **217.4 GB/s** | 3.6x |
+| grouped, 3-5 rows | 28-57 GB/s | **179-256 GB/s** | 4-7x |
+
+Native 16-token prefill fell from 4597.9 ms to 1736.0 ms (2.65x).
+
+### Decode is a storage-traffic wall
+
+| Native 32K, max cache | decode | route hits | read/token | host wait |
+|---|---:|---:|---:|---:|
+| 43 tokens, warm | 3.89 tok/s | 83.5% | 722.83 MiB | 294 ms |
+| 256 tokens, warm | **4.19 tok/s** | 87.7% | 557.34 MiB | 257.5 ms |
+| 43 tokens, DSpark on | 1.94 tok/s | 83.5% | 732.55 MiB | 409 ms |
+
+12 tok/s at the measured 3.28 GB/s aggregate needs <=273 MiB/token. The best
+measured workload is 557 MiB; its ceiling is ~5.9 tok/s before compute. DSpark
+does not amortise reads here (rejected drafts still route experts, and the
+drafter costs ~10 GiB of cache), so native keeps it off. The remaining levers
+are admission/reuse policy (hit rate) and expert read granularity, not kernels.
+
+### DSpark drafter assessment
+
+`mrsirg97-rgb/osmos-evo-1214/dspark-iq2xs` is a 4.68 GB flat `dspark.bin` plus
+`dspark.json` (1224 tensors, IQ2_XS experts, Q8_0 dense, 3 layers, targets
+37/38/39). It is not GGUF; `tools/convert/dspark_bin_to_gguf.py` maps its mtp.*
+names and shapes to DeepRiver's dflash layout (validated on a synthetic pair).
+It was not integrated: native speculation is already traffic-negative here, and
+the 3.2 GiB saved adds only ~3% cache. The existing 7.87 GiB drafter stays.

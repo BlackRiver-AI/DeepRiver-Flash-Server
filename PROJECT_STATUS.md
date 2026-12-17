@@ -99,6 +99,10 @@ The complete protocol is in `docs/BENCHMARKING.md`; the raw JSON records are in
   decode, 0 ms cache-restored prefill. Cold 32 GiB: 32.4% hits, 1.5 tok/s.
   Native DSpark measured slower (3.32 vs 3.89 tok/s): smaller cache plus
   MXFP4 verification cost. Native best config: `config/deepriver.native-perf.env`.
+- **Kernel pass**: branchless E2M1 lifted MXFP4 GEMV 4.9x (gate 266 GB/s) and
+  native 16-token prefill 2.65x. Longer warm decode reached 4.19 tok/s at
+  87.7% hits and 557 MiB/token; 12 tok/s would need <=273 MiB/token, so storage
+  traffic, not the kernels, is now the binding limit.
 - **Remaining blocker**: no batched MXFP4 prefill kernel (native prompts use
   16-row grouped passes) and the MXFP4 GEMV is ~3x slower than the IQ2 paths.
   Native-uncensored is still gated on adapter equivalence; 1M native is

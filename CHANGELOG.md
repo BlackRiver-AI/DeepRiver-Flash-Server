@@ -68,6 +68,17 @@ validation in `docs/VALIDATION.md`.
 - Native adapter equivalence, full-model native correctness and native
   performance are unmeasured.
 
+## [0.4.0-dev] - 2026-12-17 (campaign II)
+
+- Branchless E2M1 decode in the MXFP4 expert kernels (nibble LUT + float sign
+  bit): 4.9x faster single-row gate/up, 3.6x down, still bit-exact. Native
+  16-token prefill 2.65x faster.
+- Native traffic study: 557 MiB/token at 87.7% hits gives 4.19 tok/s; 12 tok/s
+  needs <=273 MiB/token. Native DSpark remains a measured loss and stays off.
+- libosmos IQ2_XS drafter mapped and a bin-to-GGUF converter written and
+  validated on a synthetic pair; not integrated because speculation is
+  traffic-negative at this cache size.
+
 ## [0.3.2] - 2026-12-15
 
 - `start.sh` provides the ROCm runtime library path itself. Started from an
