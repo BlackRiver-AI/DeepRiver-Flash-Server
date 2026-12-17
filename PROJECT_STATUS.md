@@ -103,10 +103,20 @@ The complete protocol is in `docs/BENCHMARKING.md`; the raw JSON records are in
   native 16-token prefill 2.65x. Longer warm decode reached 4.19 tok/s at
   87.7% hits and 557 MiB/token; 12 tok/s would need <=273 MiB/token, so storage
   traffic, not the kernels, is now the binding limit.
-- **Remaining blocker**: no batched MXFP4 prefill kernel (native prompts use
-  16-row grouped passes) and the MXFP4 GEMV is ~3x slower than the IQ2 paths.
-  Native-uncensored is still gated on adapter equivalence; 1M native is
-  unmeasured.
+- **Campaign III native finalization**: wide MXFP4 prefill (patch 0024) raised
+  cold prefill to 91.4 tok/s on 2,355 tokens and 128.7 tok/s on a 10,348-token
+  1M-context needle; compact 4.68 GB IQ2_XS DSpark drafter validated with
+  hash-identical greedy output (+23-43% vs no DSpark); native adapter (all 122
+  sites), vision, 1M context and Workspace profile switching validated. The
+  libosmos 12 tok/s headline is an 8x256 resumed DSpark session, and its
+  528.9 tok/s "prefill" is incremental warm prefill (cold T1 162.3 tok/s).
+- **Turbo candidate**: `DeepRiver-V4.1-Flash-Turbo` profile assembled from the
+  native dense shard + mixed-precision experts (all 384 experts, 126.60 GiB):
+  116 reused GSQ-RCO tensors, native MXFP4 layer 39, brquant IQ3_XXS layer 38
+  down. 320-token PPL 8.70 vs native 7.95 / mixed 8.31; coding eval 9/13 same
+  as native; 12.5 tok/s with compact DSpark at 92 GiB cache. The 40+ tok/s
+  target was not reached; cache misses/ranking and native MXFP8 dense compute
+  are the measured limits (`docs/TURBO.md`).
 
 ## V0.3 investigation (in progress, no accepted throughput patch yet)
 

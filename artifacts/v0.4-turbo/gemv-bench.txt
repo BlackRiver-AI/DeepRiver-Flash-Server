@@ -1,0 +1,75 @@
+q_b       32768x1280    28.8 MB  mmvq  149.1 GB/s  ds41  S1  207.1 (7e-03)  S2  179.8 (7e-03)  S4  163.0 (7e-03)  S8  177.4 (7e-03)
+q_b      tokens  n2   144.5 us  n3   148.0 us  n4   149.2 us  n5   158.1 us  n8   177.4 us  n12   227.6 us  n16   276.3 us
+wq_a       1280x5120     4.5 MB  mmvq  139.0 GB/s  ds41  S1  126.5 (7e-03)  S2  130.8 (7e-03)  S4  153.6 (7e-03)  S8  151.4 (7e-03)
+wq_a     tokens  n2    31.6 us  n3    32.5 us  n4    32.1 us  n5    35.8 us  n8    38.6 us  n12    44.4 us  n16    49.8 us
+wkv         512x5120     1.8 MB  mmvq   96.4 GB/s  ds41  S1  101.4 (6e-03)  S2  117.9 (6e-03)  S4  122.5 (6e-03)  S8  107.6 (6e-03)
+wkv      tokens  n2    15.6 us  n3    17.4 us  n4    16.6 us  n5    18.6 us  n8    19.6 us  n12    24.9 us  n16    29.1 us
+wo_b       5120x8192    28.8 MB  mmvq  182.8 GB/s  ds41  S1  186.1 (5e-03)  S2  181.2 (5e-03)  S4  212.2 (5e-03)  S8  215.1 (5e-03)
+wo_b     tokens  n2   149.9 us  n3   157.4 us  n4   161.4 us  n5   164.7 us  n8   189.1 us  n12   237.1 us  n16   282.7 us
+sh_gate    2304x5120     8.1 MB  mmvq  165.0 GB/s  ds41  S1  164.3 (5e-03)  S2  152.8 (5e-03)  S4  181.4 (5e-03)  S8  166.1 (5e-03)
+sh_gate  tokens  n2    48.3 us  n3    50.3 us  n4    50.1 us  n5    54.3 us  n8    58.5 us  n12    70.6 us  n16    81.7 us
+sh_down    5120x2304     8.1 MB  mmvq  163.6 GB/s  ds41  S1  172.1 (3e-03)  S2  172.1 (3e-03)  S4  148.0 (3e-03)  S8  143.3 (3e-03)
+sh_down  tokens  n2    48.6 us  n3    50.4 us  n4    50.1 us  n5    51.7 us  n8    60.4 us  n12    67.0 us  n16    78.6 us
+output   129280x5120   455.1 MB  mmvq  226.1 GB/s  ds41  S1  221.9 (5e-03)  S2  226.2 (5e-03)  S4  232.0 (5e-03)  S8  217.7 (5e-03)
+output   tokens  n2  2172.2 us  n3  2254.9 us  n4  2335.6 us  n5  2321.1 us  n8  2581.8 us  n12  3509.1 us  n16  3989.7 us
+wo_a       8192x4096    23.1 MB  mmvq  188.7 GB/s  ds41  S1  186.2 (4e-03)  S2  206.8 (4e-03)  S4  208.4 (4e-03)  S8  206.1 (4e-03)
+iq1s_up       2304x5120  x6  13.8 MB  mmvq  100.0 us 138.3 GB/s  fp32  119.4 us 115.8 GB/s  table  101.7 us 136.0 GB/s  pair  190.4 us 145.2 GB/s
+iq1s_up      grouped n=2    391.0 us 140.1 GB/s
+iq1s_up      grouped n=4    777.6 us 139.2 GB/s
+iq1s_up      grouped n=8   1513.1 us 137.4 GB/s
+iq1s_up      grouped n=16  2457.7 us 159.3 GB/s
+iq1s_down     5120x2304  x6  13.8 MB  mmvq  122.7 us 112.6 GB/s  fp32   95.8 us 144.3 GB/s  table  105.3 us 131.3 GB/s
+iq1s_down    grouped n=2    207.9 us 132.5 GB/s
+iq1s_down    grouped n=4    409.0 us 132.1 GB/s
+iq1s_down    grouped n=8    791.4 us 132.1 GB/s
+iq1s_down    grouped n=16  1300.3 us 151.4 GB/s
+iq1m_up       2304x5120  x6  15.5 MB  mmvq  101.4 us 152.7 GB/s  fp32  138.9 us 111.5 GB/s  table  117.3 us 132.0 GB/s  pair  220.8 us 140.3 GB/s
+iq1m_up      grouped n=2    422.8 us 145.9 GB/s
+iq1m_up      grouped n=4   1317.7 us  91.6 GB/s
+iq1m_up      grouped n=8   1687.8 us 138.9 GB/s
+iq1m_up      grouped n=16  3028.0 us 145.2 GB/s
+iq1m_down     5120x2304  x6  15.5 MB  mmvq  142.2 us 108.9 GB/s  fp32  115.6 us 133.9 GB/s  table  119.4 us 129.6 GB/s
+iq1m_down    grouped n=2    236.8 us 129.9 GB/s
+iq1m_down    grouped n=4    514.4 us 117.5 GB/s
+iq1m_down    grouped n=8   1012.9 us 115.6 GB/s
+iq1m_down    grouped n=16  1578.8 us 140.2 GB/s
+iq2xxs_up     2304x5120  x6  18.2 MB  mmvq  130.0 us 140.4 GB/s  fp32  108.1 us 168.7 GB/s  table  112.3 us 162.4 GB/s  pair  221.5 us 164.8 GB/s
+iq2xxs_up    grouped n=2    426.8 us 169.5 GB/s
+iq2xxs_up    grouped n=4    827.9 us 172.3 GB/s
+iq2xxs_up    grouped n=8   1696.7 us 164.1 GB/s
+iq2xxs_up    grouped n=16  2993.3 us 173.7 GB/s
+iq2xxs_down   5120x2304  x6  18.2 MB  mmvq  174.0 us 104.8 GB/s  fp32  113.3 us 161.0 GB/s  table  121.1 us 150.7 GB/s
+iq2xxs_down  grouped n=2    228.4 us 158.6 GB/s
+iq2xxs_down  grouped n=4    445.2 us 159.6 GB/s
+iq2xxs_down  grouped n=8    882.3 us 156.5 GB/s
+iq2xxs_down  grouped n=16  1616.6 us 160.5 GB/s
+iq2xs_up      2304x5120  x6  20.5 MB  mmvq  134.5 us 152.1 GB/s  fp32  131.0 us 156.1 GB/s  table  130.0 us 157.4 GB/s  pair  236.8 us 172.8 GB/s
+iq2xs_up     grouped n=2    456.0 us 178.0 GB/s
+iq2xs_up     grouped n=4    865.9 us 185.0 GB/s
+iq2xs_up     grouped n=8   1775.9 us 173.9 GB/s
+iq2xs_up     grouped n=16  3290.4 us 179.1 GB/s
+iq2xs_down    5120x2304  x6  20.5 MB  mmvq  181.3 us 112.9 GB/s  fp32  134.8 us 151.8 GB/s  table  138.3 us 147.9 GB/s
+iq2xs_down   grouped n=2    258.4 us 157.5 GB/s
+iq2xs_down   grouped n=4    508.6 us 158.6 GB/s
+iq2xs_down   grouped n=8    985.3 us 156.6 GB/s
+iq2xs_down   grouped n=16  1855.4 us 156.0 GB/s
+iq2s_up       2304x5120  x6  22.7 MB  mmvq  155.5 us 145.8 GB/s  fp32  140.0 us 161.9 GB/s  table  142.0 us 159.6 GB/s  pair  291.1 us 155.8 GB/s
+iq2s_up      grouped n=2    527.0 us 171.0 GB/s
+iq2s_up      grouped n=4   1078.8 us 164.1 GB/s
+iq2s_up      grouped n=8   2099.5 us 164.2 GB/s
+iq2s_up      grouped n=16  4163.5 us 154.8 GB/s
+iq2s_down     5120x2304  x6  22.7 MB  mmvq  202.0 us 112.2 GB/s  fp32  137.7 us 164.7 GB/s  table  143.9 us 157.6 GB/s
+iq2s_down    grouped n=2    278.4 us 161.8 GB/s
+iq2s_down    grouped n=4    595.1 us 148.8 GB/s
+iq2s_down    grouped n=8   1124.7 us 153.2 GB/s
+iq2s_down    grouped n=16  1913.8 us 168.4 GB/s
+iq3xxs_down   5120x2304  x6  27.1 MB  mmvq  200.2 us 135.4 GB/s  fp32  136.2 us 198.9 GB/s  table  137.9 us 196.4 GB/s
+iq3xxs_down  grouped n=2    276.0 us 194.5 GB/s
+iq3xxs_down  grouped n=4    522.2 us 203.5 GB/s
+iq3xxs_down  grouped n=8   1099.1 us 187.4 GB/s
+iq3xxs_down  grouped n=16  1908.7 us 203.6 GB/s
+q2k_down      5120x2304  x6  23.2 MB  mmvq  152.4 us 152.4 GB/s  fp32  129.3 us 179.7 GB/s  table  135.1 us 171.9 GB/s
+q2k_down     grouped n=2    282.3 us 163.0 GB/s
+q2k_down     grouped n=4    508.7 us 178.9 GB/s
+q2k_down     grouped n=8   1030.6 us 170.9 GB/s
+q2k_down     grouped n=16  1805.7 us 183.2 GB/s

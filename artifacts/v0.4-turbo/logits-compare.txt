@@ -1,0 +1,4 @@
+run                          ppl     dNLL      se    KL mean    KL p99    KL max  argmax      bits
+logits-native              7.947
+logits-mixed               8.307  +0.0444  0.0415   2.39e-01  2.19e+00  3.46e+00  0.8088    differ
+logits-turbo               8.703  +0.0909  0.0486   2.56e-01  2.19e+00  6.38e+00  0.7931    differ

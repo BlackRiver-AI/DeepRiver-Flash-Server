@@ -160,8 +160,67 @@ def test_model_accounting():
               "accounting adds up")
 
 
+def test_dspark_converter():
+    """Converter fuses 128 per-expert tensors into the engine's 3-D layout and
+    maps top-level shared tensors without prefixing blk.N."""
+    import importlib.util
+    import json as _json
+    spec = importlib.util.spec_from_file_location(
+        "dspark_conv", os.path.join(ROOT, "tools", "convert", "dspark_bin_to_gguf.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    check(mod.target_name("mtp.0.main_proj.weight") == "fc.weight",
+          "converter top-level main_proj -> fc")
+    check(mod.target_name("mtp.2.norm.weight") == "output_norm.weight",
+          "converter top-level norm -> output_norm")
+    check(mod.target_name("mtp.2.markov_head.embed.weight") == "markov_w1.weight",
+          "converter markov embed -> markov_w1")
+    check(mod.target_name("mtp.0.ffn.gate.weight") == "blk.0.ffn_gate_inp.weight",
+          "converter stage gate -> blk gate_inp")
+    with tempfile.TemporaryDirectory() as tmp:
+        tensors = []
+        blob = bytearray()
+        def add(name, dtype, data, shape):
+            off = len(blob)
+            blob.extend(data)
+            tensors.append([name, dtype, off, len(data), shape])
+        # 128 experts x 3 projections, each 74 bytes (IQ2_XS row of 256 values)
+        for e in range(128):
+            for k, shape in (("w1", [1, 256]), ("w2", [1, 256]), ("w3", [1, 256])):
+                add(f"mtp.0.ffn.experts.{e}.{k}.weight", "IQ2_XS",
+                    bytes([e & 0xff]) * 74, shape)
+        add("mtp.0.attn.attn_sink", "F32", bytes(16), [4])
+        add("mtp.0.main_proj.weight", "Q8_0", bytes(34), [1, 32])
+        add("mtp.0.main_norm.weight", "BF16", bytes(16), [8])
+        add("mtp.2.norm.weight", "BF16", bytes(16), [8])
+        add("mtp.2.markov_head.embed.weight", "BF16", bytes(16), [8])
+        add("mtp.2.markov_head.head.weight", "BF16", bytes(16), [8])
+        add("mtp.2.confidence_head.proj.weight", "BF16", bytes(32), [1, 16])
+        binp = os.path.join(tmp, "dspark.bin")
+        jsonp = os.path.join(tmp, "dspark.json")
+        outp = os.path.join(tmp, "out.gguf")
+        open(binp, "wb").write(bytes(blob))
+        _json.dump({"experts": "IQ2_XS", "dense": "Q8_0", "tensors": tensors},
+                   open(jsonp, "w"))
+        rc = mod.main(["--bin", binp, "--json", jsonp, "--out", outp])
+        check(rc == 0, "converter exit status")
+        info = gguf_inspect.inspect(outp)
+        names = [t["name"] for t in info["tensors"]]
+        check(len(names) == len(set(names)), "converter tensor names unique")
+        check(len(names) == 10, "converter fused 3 expert tensors + 7 dense")
+        gate = [t for t in info["tensors"] if t["name"] == "blk.0.ffn_gate_exps.weight"]
+        check(len(gate) == 1 and gate[0]["dims"] == [256, 1, 128],
+              "converter fuses experts with [cols, rows, 128] dims")
+        check("fc.weight" in names and "markov_w1.weight" in names
+              and "output_norm.weight" in names,
+              "converter maps top-level tensors")
+        check(info["file_size"] < 4096 + 128 * 3 * 74 + 4096,
+              "converter writes only header + payload (no offset blowup)")
+
+
 def main():
     test_inspector()
+    test_dspark_converter()
     test_kv_accounting()
     test_profiles()
     test_env_parser()

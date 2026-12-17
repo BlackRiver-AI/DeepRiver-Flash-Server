@@ -1,0 +1,18 @@
+{
+  "schema": "deepriver-turbo-kernel-cost-v1",
+  "platform": "gfx1151 (Radeon 8060S), ROCm 7.15, measured 2026-12-17",
+  "sources": {
+    "decode": "ds41_gemv_bench (6 experts x 384 experts, widths 1-16; table/pair/fp32 GB/s)",
+    "prefill": "ds41_f16_bench --tokens 2048 (FP16 matrix-core routed_f16)",
+    "note": "MXFP4 decode GB/s from the branchless E2M1 kernel benchmark (266.3 gate/up, 217.4 down) in docs/NATIVE.md."
+  },
+  "types": {
+    "IQ1_S": {"decode_gbps": 140.0, "prefill_ft16_ok": true, "bytes_per_256": 50},
+    "IQ1_M": {"decode_gbps": 140.0, "prefill_ft16_ok": true, "bytes_per_256": 56},
+    "IQ2_XXS": {"decode_gbps": 162.0, "prefill_ft16_ok": true, "bytes_per_256": 66},
+    "IQ2_XS": {"decode_gbps": 165.0, "prefill_ft16_ok": true, "bytes_per_256": 74},
+    "IQ2_S": {"decode_gbps": 160.0, "prefill_ft16_ok": true, "bytes_per_256": 82},
+    "IQ3_XXS": {"decode_gbps": 198.0, "prefill_ft16_ok": true, "bytes_per_256": 98},
+    "MXFP4": {"decode_gbps": 240.0, "prefill_ft16_ok": true, "bytes_per_256": 136}
+  }
+}

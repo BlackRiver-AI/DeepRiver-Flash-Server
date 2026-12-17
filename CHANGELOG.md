@@ -13,6 +13,52 @@ contributes the patch series in `patches/` and the launcher, preflight,
 benchmark and validation tooling. The checkpoint is AtomicChat's quantization
 of DeepSeek's model.
 
+## [0.4.0-dev] - 2026-12-17 (campaign III + Turbo candidate)
+
+### Native finalization
+
+- **Wide MXFP4 prefill (patch 0024)**: `Format<39>` added to the FP16
+  matrix-core `routed_f16` kernel; the native prefill cap is removed (default
+  2,048-token passes). A 2,355-token cold prompt prefilled in 25.77 s
+  (**91.4 tok/s**, 37% route hits, 64 GiB cache); a 10,348-token 1M-context
+  needle prefilled in 80.37 s (**128.7 tok/s**) and answered correctly.
+- **Compact IQ2_XS DSpark drafter**: downloaded `mrsirg97-rgb/osmos-evo-1214`
+  @`b10d2d0c` (4.68 GB) and fixed `tools/convert/dspark_bin_to_gguf.py` to fuse
+  the 128 per-expert tensors into `[cols, rows, 128]` 3-D tensors, map
+  top-level shared tensors, and write the correct file size (81 tensors,
+  4.68 GB; 4.31 GiB resident vs 7.87 GiB). At 80 GiB cache, greedy outputs
+  hash-identical to serial on two 64-token prompts; compact DSpark gave
+  20.88 s / 12.80 s vs 25.82 s / 18.34 s without (2.48/3.49 tok/s) and old
+  18.22 s / 13.91 s. Regression test added to `tests/test_tools.py`.
+- **Native functionality**: adapter (122 sites; all 122 executed through
+  `native-uncensored`, tests PASS), native vision (answers `Blue`), native 1M
+  context (10.3K needle), Workspace profile/availability/resident estimate,
+  and libosmos benchmark-condition analysis (12 tok/s = 8x256 resumed DSpark
+  session; 528.9 tok/s = incremental warm prefill; cold T1 162.3 tok/s vs our
+  128.7 tok/s 10.3K cold).
+
+### DeepRiver-V4.1-Flash-Turbo candidate
+
+- Added `tools/turbo/brquant.cpp` (staged native-reference `measure`, pure
+  `build`, and `assemble`), `plan_recipe.py` (numerical sensitivity x
+  activation-frequency cache model x measured gfx1151 kernel cost),
+  `trace_histogram.py`, calibration prompts and coding tasks.
+- Stage 1 measured all seven candidate types on representative native layers;
+  native hidden-state sensitivity, a native `DS41_EXPERT_TRACE` activation
+  table (175,560 routed uses), and `ds41_gemv_bench` / `ds41_f16_bench` costs
+  produced `plan-120.json`.
+- Assembled the complete **Turbo candidate** in `DeepSeek-V4.1-Flash-1214-Turbo`:
+  native lossless dense shard hardlinked, 384/384 experts preserved, 126.60 GiB
+  experts (116 reused GSQ-RCO mixed tensors, native MXFP4 layer 39, brquant
+  IQ3_XXS layer 38 down), calibration histogram sidecar, new gated `turbo`
+  profile and preflight support.
+- Evaluation: 320-token PPL 8.70 vs native 7.95 / mixed 8.31 (dNLL +0.091,
+  SE 0.049; KL 0.256; top-1 79.3%); coding eval 9/13 same as native;
+  12.47 tok/s ocean / 11.91 tok/s code with compact DSpark at 92 GiB cache
+  (95.6% hits, 84 MiB/token, 51.6 ms host wait). **40+ tok/s target not
+  reached**; limits identified (cache misses/ranking, no MXFP8 dense GEMM,
+  DSpark verification compute).
+
 ## [0.4.0-dev] - 2026-12-17 (unreleased)
 
 Native-precision development campaign. Nothing below is a release claim; the

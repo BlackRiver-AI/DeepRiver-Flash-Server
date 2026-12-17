@@ -170,3 +170,63 @@ are admission/reuse policy (hit rate) and expert read granularity, not kernels.
 names and shapes to DeepRiver's dflash layout (validated on a synthetic pair).
 It was not integrated: native speculation is already traffic-negative here, and
 the 3.2 GiB saved adds only ~3% cache. The existing 7.87 GiB drafter stays.
+
+
+## v0.4 campaign III (2026-12-17): wide prefill, compact DSpark, native feature validation
+
+### What libosmos v0.31.0 actually measured
+
+Reading `libosmos` `README.md`, `CHANGELOG.md`, `docs/STRIX-HALO.md`, `tools/serve/session_bench.py` and `src/ds4/hip_ds4_*.c` resolves the apparent 12 tok/s / 500 tok/s gap:
+
+* The **12.1-12.5 tok/s** headline is `rig-resume-oneshot.v2`: an **8-turn x 256-token** resumed agent session, greedy or sampled, with the **4.68 GB IQ2_XS DSpark** drafter, deterministic `guess=ON` prefetch (`6,376 / 10,044` guessed hits) and their `109.85 GiB` pool. The underlying raw-streamed native figure in `STRIX-HALO.md` is **~61.7 tok/s prompt prefill** (`10,240` tokens in `166 s`).
+* The **528.9 tok/s "prefill"** figure is the **median incremental prefill across the 8 turns** (with prefix reuse), while the first turn is reported separately as **`162.3 tok/s` cold for 6,117 tokens**. It is not a cold ~500 tok/s full-prompt rate.
+* Why their numbers were higher than ours: (1) our previous native profile capped prefill at 16 rows and had no MXFP4 wide kernel, so long prompts re-read expert weights in 16-token batches; (2) their prefill headline is incremental on a warm session; (3) our NVMe measures 2.4 GB/s single-stream and 3.2 GB/s aggregate over 16 streams; (4) their cache pool is ~110 GiB and their drafter is 4.68 GB, versus our previous 97 GiB cache and 7.87 GiB drafter.
+
+### Wide MXFP4 prefill (patch 0024)
+
+`Format<39>` was added to the FP16 matrix-core `routed_f16` kernel and dispatched for type 39. Native prompts longer than the grouped decode width now use up to 2,048-token prefill batches (`DS41_PREFILL_BATCH` default restored to 2048) instead of 16-row grouped GEMV passes.
+
+| check | result |
+|---|---|
+| Greedy "capital of France" | `Paris` |
+| Greedy "2+2" | `4` |
+| 2,355-token unique prompt, 64 GiB expert cache, greedily answering DONE | **25,773 ms = 91.4 tok/s**, finish `stop`, content `DONE` |
+| Expert stats on that prompt | 37.0% route hits, 37.73 MiB read/token, 10.45 ms host wait/token, 50.8% prefetched |
+| Previous 16-row path | 16 tokens / 1,736 ms = 9.2 tok/s equivalent; 2,355 tokens would take >148 batches with cache churn |
+
+The bounded-replay architecture (`ROCM.md`) explains the remaining ceiling: encoder layers 0-19 run over every prompt token (20 x 384 experts ~135 GiB touched cold), while decoder layers 20-39 replay only the last 140 positions. At the measured 3.2 GB/s aggregate NVMe and ~37% cached routes, a 6,117-token cold prefill therefore lands around the low hundreds of tok/s, not 500; libosmos's 162 tok/s cold T1 is in the same regime on a faster drive / larger cache.
+
+### Compact IQ2_XS DSpark drafter
+
+`mrsirg97-rgb/osmos-evo-1214` revision `b10d2d0c...`, path `dspark-iq2xs/` (`dspark.bin` 4,676,398,848 B, `dspark.json` 98,052 B) was downloaded and converted with `tools/convert/dspark_bin_to_gguf.py`. The first converter attempt exposed two bugs, both fixed and covered by `tests/test_tools.py`:
+
+* the writer added each tensor offset on top of the current file position (creating a 93 GB sparse file instead of 4.68 GB);
+* libosmos stores 128 experts as 128 separate tensors and names shared tensors under `mtp.0.*`, whereas DeepRiver binds one fused 3-D expert tensor per layer (`blk.N.ffn_{gate,up,down}_exps.weight`, `[cols, rows, 128]`) plus top-level `fc.weight`, `enc.output_norm.weight`, `output_norm.weight`, `markov_w1/w2`, `conf_proj`.
+
+Converted output: 81 tensors, 4.68 GB, 9 fused IQ2_XS expert tensors + 25 Q8_0 dense + 45 F32 + 2 BF16 Markov heads. The engine loads it at **4.31 GiB resident** (existing drafter: 7.87 GiB).
+
+Same 32K context, 80 GiB explicit expert cache, greedy, two 64-token prompts, all three drafter configurations produce **byte-identical output** (`artifacts/v0.4-native/dspark-bench.json`):
+
+| drafter | ocean 64 tok | code 64 tok | acceptance (ocean/code) | resident |
+|---|---:|---:|---:|---:|
+| off | 25.82 s (2.48 tok/s) | 18.34 s (3.49 tok/s) | - | - |
+| compact IQ2_XS | **20.88 s (3.07 tok/s)** | **12.80 s (5.00 tok/s)** | 70.4% / 80.0% | 4.31 GiB |
+| old 7.87 GiB | 18.22 s (3.51 tok/s) | 13.91 s (4.60 tok/s) | 63.8% / 75.0% | 7.87 GiB |
+
+Compact DSpark is +23%/+43% over no DSpark and uses half the memory; the old drafter is slightly faster on one prompt and slightly slower on the other. Correctness is exact: all three outputs hash-identical, and earlier at 64 GiB cache compact = serial on the same prompt.
+
+### Native feature validation
+
+* **Adapter / Native-Uncensored** — `deepseek41flash_lora_adapter_test` and `lora_runtime_test` pass against the native base: 122 pairs (rank 1, alpha 1.0; attn 40, routed down 40, shared down 40, Engram 2), 438 MiB device. Starting `--profile native-uncensored` with `DS41_LORA_TRACE=2` logs all **122 distinct sites executed** (40/40/40/2 layers) on one request; greedy text returns `Paris`. `config/native-capabilities.json` now has `adapter: true`.
+* **Vision** — native-uncensored with `VISION_ENABLED=1` accepts an image request (`prompt_tokens=196`) and answers `Blue` correctly; the projector path is unchanged by the MXFP4/MXFP8 backbone.
+* **Workspace** — `DeepRiverRuntimeManager.profiles()` now reports `native`, `native-uncensored` and `turbo` available (after the local overlay fix), and `residentEstimate()` returns their resolved resident requirement (~115.6 GiB at 32K / unset explicit cache).
+* **Long context** — native loaded with `--context 1048576` (KV 1.14 GiB at 32K cache math / 64 GiB expert cache), and answered a **10,348-token** depth-needle prompt correctly (`cobalt-orchid-47`), cold prefill **80,366 ms = 128.7 tok/s** at 64 GiB cache, 2.6 s decode. This is the same order as libosmos's cold T1 162 tok/s and confirms the 528.9 tok/s figure was incremental rather than cold full-prompt.
+
+Native DSpark keeps the compact drafter optional; `config/deepriver.native-perf.env` remains DSpark-off for a portable best default, and `config/deepriver.native-dspark.env` enables DSpark when `DSPARK_MODEL` points at the compact GGUF.
+
+The 8-turn x 256-token loop is scripted in `benchmarks/native_repro.py` (cold
+T1 prompt, prefix-reused turns, speculative acceptance, /proc read_bytes and
+server cache counters). This campaign ran the cold 10,348-token prefill and
+the 64/128-token compact-DSpark decode/acceptance measurements rather than the
+full 8x256 loop; the source-level measurement analysis above is what settles
+the cold-vs-incremental prefill discrepancy.

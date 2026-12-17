@@ -191,6 +191,17 @@ native_first_shard() {
   local r; r="$(native_model_root)"
   find "$r" -maxdepth 1 -name '*-00001-of-*.gguf' -print 2>/dev/null | sort | head -n1
 }
+turbo_model_root() {
+  local r="${TURBO_MODEL_ROOT:-}"
+  if [[ -z "$r" && -n "${MODEL_ROOT:-}" ]]; then
+    r="$(dirname -- "$(dirname -- "$MODEL_ROOT")")/DeepSeek-V4.1-Flash-1214-Turbo"
+  fi
+  printf '%s' "$r"
+}
+turbo_first_shard() {
+  local r; r="$(turbo_model_root)"
+  find "$r" -maxdepth 1 -name '*-00001-of-*.gguf' -print 2>/dev/null | sort | head -n1
+}
 profile_path() {
   # engram|adapter -> path, from the site configuration or the checkpoint layout.
   local kind="$1" root="${MODEL_ROOT:-}" p=""
@@ -216,9 +227,10 @@ profile_path() {
 }
 print_profiles() {
   "$PYTHON3" - "$PROFILES_FILE" "$(profile_path engram)" "$(profile_path adapter)" \
-    "$(native_model_root)" "$(native_first_shard)" "$PROJECT_DIR/config/native-capabilities.json" <<'PYEOF'
+    "$(native_model_root)" "$(native_first_shard)" "$PROJECT_DIR/config/native-capabilities.json" \
+    "$(turbo_model_root)" "$(turbo_first_shard)" <<'PYEOF'
 import json, glob, os, sys
-path, mx, ad, native_root, native_first, caps_path = sys.argv[1:7]
+path, mx, ad, native_root, native_first, caps_path, turbo_root, turbo_first = sys.argv[1:9]
 doc = json.load(open(path))
 try:
     caps = json.load(open(caps_path))
@@ -233,6 +245,11 @@ def availability(p):
             reasons.append(f"needs the native backbone in {native_root}")
         if not os.path.exists(os.path.join(native_root, "native-manifest.json")):
             reasons.append("needs native-manifest.json")
+    if p.get("backbone", "mixed") == "turbo":
+        if not turbo_first:
+            reasons.append(f"needs the Turbo candidate in {turbo_root}")
+        if not os.path.exists(os.path.join(turbo_root, "turbo-manifest.json")):
+            reasons.append("needs turbo-manifest.json")
     if p["engram"] == "external" and (not mx or not os.access(mx, os.R_OK)):
         reasons.append(f"needs {mx or '<engram path not set>'}")
     if p["adapter"] != "none" and (not ad or not os.access(ad, os.R_OK)):
@@ -294,9 +311,29 @@ if [[ -n "$PROFILE_ID" ]]; then
     export DS41_NATIVE_BACKBONE=1
     # Keep the checkpoint's F32 routers instead of the BF16 narrowing.
     export DS41_F32_ROUTERS=1
-    # The grouped MXFP4 expert kernel takes up to 8 prompt rows per pass; the
-    # native profile caps the pass width until the batched prefill kernel lands.
-    : "${DS41_PREFILL_BATCH:=16}"
+    # Native MXFP4 experts use the FP16 matrix-core prompt kernel (routed_f16)
+    # for wide batches, so the native profile gets the same prefill window as
+    # the mixed profiles. Smaller batches keep the grouped decode kernel.
+    : "${DS41_PREFILL_BATCH:=2048}"
+    export DS41_PREFILL_BATCH
+  elif [[ "$p_backbone" == turbo ]]; then
+    t_root="$(turbo_model_root)"
+    t_first="$(turbo_first_shard)"
+    if [[ -z "$t_first" || ! -r "$t_first" ]]; then
+      echo "start.sh: profile '$PROFILE_ID' needs the Turbo candidate shards in $t_root" >&2
+      exit 2
+    fi
+    if [[ ! -r "$t_root/turbo-manifest.json" ]]; then
+      echo "start.sh: profile '$PROFILE_ID' needs $t_root/turbo-manifest.json" >&2
+      exit 2
+    fi
+    MODEL_ROOT="$t_root"
+    FIRST_SHARD="$t_first"
+    export MODEL_ROOT FIRST_SHARD
+    # The Turbo candidate uses the native dense shard (MXFP8/BF16/F32) and
+    # mixed-precision routed experts; keep the F32 routers untouched.
+    export DS41_F32_ROUTERS=1
+    : "${DS41_PREFILL_BATCH:=2048}"
     export DS41_PREFILL_BATCH
   elif [[ "$p_backbone" != mixed ]]; then
     echo "start.sh: profile '$PROFILE_ID' has an unknown backbone '$p_backbone'" >&2
@@ -529,7 +566,7 @@ print(f"  host        MemTotal {b['mem_total_gib']:.1f}  MemAvailable {b['mem_av
 print(f"  host room   {b['host_room_gib']:.2f} GiB after our allocations and {b['headroom_gib']:.1f} GiB headroom")
 if b["gtt_total_gib"]:
     print(f"  gtt         total {b['gtt_total_gib']:.1f}  foreign {b['gtt_foreign_gib']:.1f}  room {b['gtt_room_gib']:.2f} GiB")
-print(f"  expert cache {c['gib']:.2f} GiB = {c['share_of_experts_pct']:.1f}% of 123.00 GiB routed experts "
+print(f"  expert cache {c['gib']:.2f} GiB = {c['share_of_experts_pct']:.1f}% of {m['routed_experts_gib']:.2f} GiB routed experts "
       f"(~{c['experts_equivalent']:,} rows), limited by {c['limited_by']}")
 if c["cap_gib"]:
     print(f"  profile cap  {c['cap_gib']:.0f} GiB (ceiling, not an allocation)")

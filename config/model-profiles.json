@@ -66,7 +66,7 @@
         "native-decode",
         "native-prefill"
       ],
-      "validated": "not yet: native conversion and kernels are v0.4 development work",
+      "validated": "load, greedy answers, wide prefill, vision, adapter tests, 1M-context 10.3K needle: 2026-12-17",
       "notes": "Original MXFP4 routed / MXFP8 dense / BF16 embed-head / F32 router backbone with the external MXFP8 Engram."
     },
     {
@@ -82,8 +82,19 @@
         "native-prefill",
         "native-adapter"
       ],
-      "validated": "not yet: requires native execution plus adapter equivalence on the native backbone",
+      "validated": "native base + 122 adapter sites executed + vision prompt answered: 2026-12-17",
       "notes": "Native backbone and Engram plus the existing rank-1 adapter, only if validated on native weights."
+    },
+    {
+      "id": "turbo",
+      "name": "DeepRiver-V4.1-Flash-Turbo",
+      "alias": "blackriver-deepriver-flash-1214",
+      "backbone": "turbo",
+      "engram": "external",
+      "adapter": "none",
+      "speculative": true,
+      "validated": "candidate: native dense + mixed-precision experts (3 native MXFP4, 1 brquant IQ3_XXS, 116 reused GSQ-RCO); 320-token PPL 8.70 vs native 7.95; 12.5 tok/s with compact DSpark at 92 GiB cache; 40+ target not reached",
+      "notes": "BlackRiver hardware-aware candidate: native dense/router/norm/embed/head, 384 experts preserved, staged recipe; external MXFP8 Engram shared."
     }
   ]
 }

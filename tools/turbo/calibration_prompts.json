@@ -1,0 +1,66 @@
+{
+  "schema": "deepriver-turbo-calibration-v1",
+  "note": "Representative calibration mix for expert-activation frequency. Routing only: these prompts are sent to the native server once with DS41_EXPERT_TRACE set.",
+  "prompts": [
+    {
+      "id": "se-debug-race",
+      "category": "software_engineering",
+      "prompt": "A Rust worker pool occasionally panics with 'index out of bounds' after a channel disconnect. The code uses an Arc<Mutex<Vec<Job>>>, pops jobs inside a loop, and sends results on a bounded channel. List the three most likely root causes, propose a minimal reproduction, and write the corrected loop with explicit shutdown handling."
+    },
+    {
+      "id": "se-parser",
+      "category": "software_engineering",
+      "prompt": "Implement a small C++17 recursive-descent parser for arithmetic expressions with + - * /, unary minus, parentheses and function calls max(a,b). Return an AST as a JSON string and include unit tests for precedence and malformed input. Explain how you avoid stack overflow on deeply nested expressions."
+    },
+    {
+      "id": "math-linear",
+      "category": "mathematics",
+      "prompt": "Let A be an n x n real symmetric matrix whose eigenvalues satisfy lambda_i >= 1. Prove that A - I is positive semidefinite and that det(A) >= 1. Then solve: for n=3 and A = [[2,1,0],[1,3,1],[0,1,2]], compute the characteristic polynomial, all eigenvalues, and det(A)."
+    },
+    {
+      "id": "math-combinatorics",
+      "category": "mathematics",
+      "prompt": "Derive the number of length-n strings over {A,B,C} with no two adjacent letters equal and an even number of A's. Give a closed form using eigenvalues of a small transition matrix, verify it for n=1,2,3 by enumeration, and state the asymptotic growth rate."
+    },
+    {
+      "id": "tool-planning",
+      "category": "tool_calling",
+      "prompt": "You have tools `search_code(query, path)`, `read_file(path, start_line, end_line)`, `run_tests(target)` and `git_diff()`. To fix a failing unit test caused by an off-by-one in pagination, write the exact JSON array of tool calls you would issue, one call per step, with realistic arguments. Do not call any tool that is not listed and do not invent file contents."
+    },
+    {
+      "id": "blender-material",
+      "category": "blender_scripting",
+      "prompt": "Write a Blender 4.x Python script that creates a procedural ceramic material with noise-driven bump, a subtle color ramp, and a clearcoat Principled BSDF. Add three area lights arranged as a studio, set Cycles to 128 samples with denoising, and render a 1024x1024 image to //render.png. Handle existing objects safely."
+    },
+    {
+      "id": "blender-geometry",
+      "category": "blender_scripting",
+      "prompt": "Using bpy and bmesh, write a Blender script that generates a perforated architectural facade panel: a 2m x 3m base solid, 12 x 18 circular holes of radius 0.04m, a 4cm bevel, and a boolean cut with a frame border. Apply modifiers, recalculate normals, assign a material slot, and export an OBJ to //facade.obj."
+    },
+    {
+      "id": "multilingual-zh",
+      "category": "multilingual",
+      "prompt": "请用中文解释什么是哈希表中的开放寻址法，比较线性探测和二次探测的优缺点，并给出一个支持删除操作的简短伪代码示例。最后用法语给出三句话的总结。"
+    },
+    {
+      "id": "multilingual-mixed",
+      "category": "multilingual",
+      "prompt": "Translate the following English paragraph into Spanish, then answer the question in Japanese: 'Caching routing decisions can reduce storage traffic, but stale predictions cost extra reads when expert caches are small.' Question: Why can speculative prefetching hurt throughput under memory pressure? Explain briefly."
+    },
+    {
+      "id": "agent-long-context",
+      "category": "long_context_agent",
+      "prompt": "You are an autonomous coding agent on a repository with 40 Rust crates, 6,000 tests and a 30-minute CI budget. A change to the scheduler reduces median latency by 12 percent but makes two flaky tests fail once every 200 runs. Produce a step-by-step plan to reproduce, isolate and decide whether to ship, including the exact experiments, metrics, rollback criteria and what artifacts you would attach to the pull request. Keep the plan concise and actionable."
+    },
+    {
+      "id": "code-review-systems",
+      "category": "software_engineering",
+      "prompt": "Review this design for a 128 GB unified-memory inference server: pinned host prompt cache of 2 GB, a 90 GiB GPU expert cache filled from NVMe, a 4.7 GB speculative drafter, and a 1M-token KV cache. Identify the three failure modes during long prompts, give concrete memory-budget formulas, and explain how to keep the service recoverable when host memory runs low."
+    },
+    {
+      "id": "systems-quant",
+      "category": "mathematics",
+      "prompt": "Compare MXFP4 (block 32, 17 bytes), IQ2_XXS (256 values, 66 bytes), IQ2_XS (74 bytes), IQ3_XXS (98 bytes) and IQ1_M (56 bytes) for routed experts. Compute bits per weight and total GiB for 40 layers x 384 experts x 3 projections x 2304 x 5120 values. Explain how activation-weighted quantization error and expert-cache residency interact in a 100 GiB cache."
+    }
+  ]
+}

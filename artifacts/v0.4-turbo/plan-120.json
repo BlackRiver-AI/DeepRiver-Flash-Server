@@ -1,0 +1,206 @@
+{
+  "schema": "deepriver-turbo-plan-v1",
+  "budget_gib": 120.0,
+  "layers": [
+    {
+      "layer": 0,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 1,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 2,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 3,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 4,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 5,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 6,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 7,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 8,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 9,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 10,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 11,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 12,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 13,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 14,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 15,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 16,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 17,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 18,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 19,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 20,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 21,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 22,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 23,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_S"
+    },
+    {
+      "layer": 24,
+      "gate_up": "IQ1_S",
+      "down": "IQ1_M"
+    },
+    {
+      "layer": 25,
+      "gate_up": "IQ1_S",
+      "down": "IQ2_XXS"
+    },
+    {
+      "layer": 26,
+      "gate_up": "IQ1_S",
+      "down": "IQ2_XXS"
+    },
+    {
+      "layer": 27,
+      "gate_up": "IQ1_S",
+      "down": "IQ2_XS"
+    },
+    {
+      "layer": 28,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ2_S"
+    },
+    {
+      "layer": 29,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ2_S"
+    },
+    {
+      "layer": 30,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ2_S"
+    },
+    {
+      "layer": 31,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ2_S"
+    },
+    {
+      "layer": 32,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ2_S"
+    },
+    {
+      "layer": 33,
+      "gate_up": "IQ2_XXS",
+      "down": "IQ3_XXS"
+    },
+    {
+      "layer": 34,
+      "gate_up": "IQ2_S",
+      "down": "IQ3_XXS"
+    },
+    {
+      "layer": 35,
+      "gate_up": "IQ2_S",
+      "down": "IQ3_XXS"
+    },
+    {
+      "layer": 36,
+      "gate_up": "IQ2_S",
+      "down": "IQ3_XXS"
+    },
+    {
+      "layer": 37,
+      "gate_up": "IQ2_S",
+      "down": "IQ3_XXS"
+    },
+    {
+      "layer": 38,
+      "gate_up": "IQ2_S",
+      "down": "IQ3_XXS"
+    },
+    {
+      "layer": 39,
+      "gate_up": "MXFP4",
+      "down": "MXFP4"
+    }
+  ]
+}

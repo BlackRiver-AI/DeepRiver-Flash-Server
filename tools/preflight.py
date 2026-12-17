@@ -233,22 +233,43 @@ def main(argv=None):
         return finish(report, args, EXIT_MODEL)
 
     native = os.environ.get("DS41_NATIVE_BACKBONE") == "1"
-    if native:
-        # The native backbone has its own manifest; the mixed checkpoint's
-        # optional documents (README, metrics, LICENSE) do not apply to it.
-        native_manifest = os.path.join(model_root, "native-manifest.json")
-        if not os.path.isfile(native_manifest):
-            report["problems"].append(f"missing native manifest: {native_manifest}")
+    turbo_manifest = os.path.join(model_root, "turbo-manifest.json")
+    turbo = (not native) and os.path.isfile(turbo_manifest)
+    if native or turbo:
+        # The native and Turbo backbones have their own manifests; the mixed
+        # checkpoint's documents and Engram shard do not apply to them.
+        manifest_file = (os.path.join(model_root, "native-manifest.json")
+                         if native else turbo_manifest)
+        if not os.path.isfile(manifest_file):
+            report["problems"].append(f"missing manifest: {manifest_file}")
             return finish(report, args, EXIT_MODEL)
-        with open(native_manifest, encoding="utf-8") as f:
+        with open(manifest_file, encoding="utf-8") as f:
             nm = json.load(f)
-        for shard in nm.get("shards", []):
-            path = os.path.join(model_root, shard["name"])
-            if not os.path.isfile(path) or os.path.getsize(path) != shard["bytes"]:
-                report["problems"].append(f"{shard['name']} is missing or has the wrong size")
-        engram = os.environ.get("DS41_ENGRAM_PATH") or setting("ENGRAM_MXFP8_PATH", "")
-        if engram and os.path.getsize(engram) != nm.get("engram", {}).get("bytes"):
-            report["problems"].append("MXFP8 Engram size does not match the native manifest")
+        if native:
+            for shard in nm.get("shards", []):
+                path = os.path.join(model_root, shard["name"])
+                if not os.path.isfile(path) or os.path.getsize(path) != shard["bytes"]:
+                    report["problems"].append(f"{shard['name']} is missing or has the wrong size")
+            engram = os.environ.get("DS41_ENGRAM_PATH") or setting("ENGRAM_MXFP8_PATH", "")
+            if engram and os.path.getsize(engram) != nm.get("engram", {}).get("bytes"):
+                report["problems"].append("MXFP8 Engram size does not match the native manifest")
+        else:
+            # Turbo split: verify every shard named by the split exists.
+            firsts = [f for f in sorted(os.listdir(model_root))
+                      if f.endswith(".gguf") and "-00001-of-" in f]
+            if len(firsts) != 1:
+                report["problems"].append("Turbo candidate must have one *-00001-of-*.gguf")
+            else:
+                first = firsts[0]
+                prefix, tail = first.rsplit("-00001-of-", 1)
+                count = int(tail.split(".")[0])
+                for i in range(1, count + 1):
+                    shard = f"{prefix}-{i:05d}-of-{count:05d}.gguf"
+                    if not os.path.isfile(os.path.join(model_root, shard)):
+                        report["problems"].append(f"Turbo shard missing: {shard}")
+            engram = os.environ.get("DS41_ENGRAM_PATH") or setting("ENGRAM_MXFP8_PATH", "")
+            if engram and not os.path.isfile(engram):
+                report["problems"].append("MXFP8 Engram table missing")
         if report["problems"]:
             return finish(report, args, EXIT_MODEL)
     else:
@@ -267,7 +288,7 @@ def main(argv=None):
     # 2. Layout + architecture compatibility. The native backbone has its own
     # manifest and tensor inventory (tools/native_manifest.py); the mixed
     # checkpoint's checker does not apply.
-    if not args.skip_compat and not native:
+    if not args.skip_compat and not native and not turbo:
         compat_args = ["--model-root", model_root]
         if dspark:
             compat_args += ["--dspark", dspark]

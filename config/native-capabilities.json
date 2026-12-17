@@ -2,6 +2,6 @@
   "schema": "deepriver-native-capabilities-v1",
   "decode": true,
   "prefill": true,
-  "adapter": false,
-  "note": "Validated 2026-12-17: native backbone loads and answers (97.49 GiB cache, 83.5% hits, 3.89 tok/s warm). Prefill uses 16-row grouped passes; the batched MXFP4 kernel is still pending. native-adapter remains false until adapter equivalence is measured."
+  "adapter": true,
+  "note": "Validated 2026-12-17: native backbone loads, wide MXFP4 prefill (2355 tokens at 91.4 tok/s, 64 GiB cache), compact 4.68 GB IQ2_XS DSpark (4.31 GiB resident) loads and speeds decode; native adapter 122 sites compatible and executing."
 }

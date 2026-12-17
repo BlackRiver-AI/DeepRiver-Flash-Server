@@ -1,0 +1,9 @@
+--- native coding eval
+palindrome: 5/5 wall=25.2s tokens=41
+merge-intervals: 0/4 wall=41.4s tokens=121
+max-subarray: 4/4 wall=25.7s tokens=51
+summary: {'passed': 9, 'total': 13, 'tasks': 3}
+--- native long-context 8K needle
+answer 'cobalt-orchid-47' finish stop prompt 10348 cached 0 prefill_ms 80366.1 decode_ms 2634.2
+2026-12-17 14:01:38 [INFO] [ds41] expert seed (built-in V4.1 ranking): cached 3655 of 3655 experts (3655 ranked) from 64.00 GiB in 15.76 s (map=3.38s read=12.38s)
+2026-12-17 14:01:38 [INFO] [loader] event=load_completed kind=text elapsed_ms=19525 monotonic_us=157909183089 model=DeepRiver-V4.1-Flash-Native sessions=1 context_tokens=1048576 speculative=off draft_limit=7 disk_cache=off served_names=DeepRiver-V4.1-Flash-Native,blackriver-deepriver-flash-1214 rss_mib=68565 host_available_mib=36116 gpu_device_used_mib=75697 gpu_device_total_mib=114688

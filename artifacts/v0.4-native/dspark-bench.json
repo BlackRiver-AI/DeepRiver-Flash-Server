@@ -1,0 +1,130 @@
+{
+  "cache_gib": 80,
+  "context": 32768,
+  "runs": [
+    {
+      "label": "baseline",
+      "ocean": {
+        "content": "1. The ocean covers about 71% of Earth's surface.\n2. More than 80% of the ocean remains unexplored and unmapped.\n3. The Pacific Ocean is the largest and deepest ocean on Earth.\n4. The Mariana Trench is the deepest known point, reaching about 11,000",
+        "sha256": "8b5cae5fd09a61416d1c05bc4a69deacc0dc2255037056397eaf9fbe08345922",
+        "completion": 64,
+        "decode_ms": 25824.685304999995,
+        "draft_accepted": 0,
+        "draft_proposed": 0,
+        "prompt_tokens": 19
+      },
+      "code": {
+        "content": "# Palindrome Checker\n\n```python\ndef is_palindrome(s):\n    \"\"\"\n    Check if a string is a palindrome, ignoring spaces and case.\n    \n    Args:\n        s (str): The string to check.\n    \n    Returns:\n        bool: True if the string is a palindrome, False otherwise.\n   ",
+        "sha256": "cba961f7ba54be940cfab767e3b75e0db7200c13a8f3b044995782f50dc47b85",
+        "completion": 64,
+        "decode_ms": 18344.483461,
+        "draft_accepted": 0,
+        "draft_proposed": 0,
+        "prompt_tokens": 26
+      },
+      "cache_total": {
+        "hits_pct": 77.8,
+        "read_mib_token": 950.18,
+        "host_wait_ms": 329.87,
+        "allocated_gib": 79.98
+      },
+      "cache_intervals": [
+        {
+          "hits_pct": 75.8,
+          "read_mib_token": 1185.57,
+          "host_wait_ms": 405.02
+        },
+        {
+          "hits_pct": 74.5,
+          "read_mib_token": 869.86,
+          "host_wait_ms": 286.9
+        }
+      ]
+    },
+    {
+      "label": "compact",
+      "ocean": {
+        "content": "1. The ocean covers about 71% of Earth's surface.\n2. More than 80% of the ocean remains unexplored and unmapped.\n3. The Pacific Ocean is the largest and deepest ocean on Earth.\n4. The Mariana Trench is the deepest known point, reaching about 11,000",
+        "sha256": "8b5cae5fd09a61416d1c05bc4a69deacc0dc2255037056397eaf9fbe08345922",
+        "completion": 64,
+        "decode_ms": 20878.327019000004,
+        "draft_accepted": 38,
+        "draft_proposed": 54,
+        "prompt_tokens": 19
+      },
+      "code": {
+        "content": "# Palindrome Checker\n\n```python\ndef is_palindrome(s):\n    \"\"\"\n    Check if a string is a palindrome, ignoring spaces and case.\n    \n    Args:\n        s (str): The string to check.\n    \n    Returns:\n        bool: True if the string is a palindrome, False otherwise.\n   ",
+        "sha256": "cba961f7ba54be940cfab767e3b75e0db7200c13a8f3b044995782f50dc47b85",
+        "completion": 64,
+        "decode_ms": 12801.644368000001,
+        "draft_accepted": 48,
+        "draft_proposed": 60,
+        "prompt_tokens": 26
+      },
+      "cache_total": {
+        "hits_pct": 77.0,
+        "read_mib_token": 803.69,
+        "host_wait_ms": 220.61,
+        "allocated_gib": 79.98
+      },
+      "cache_intervals": [
+        {
+          "hits_pct": 70.7,
+          "read_mib_token": 1058.39,
+          "host_wait_ms": 293.8
+        },
+        {
+          "hits_pct": 73.2,
+          "read_mib_token": 814.04,
+          "host_wait_ms": 216.8
+        }
+      ],
+      "dspark_resident_gib": 4.31
+    },
+    {
+      "label": "old",
+      "ocean": {
+        "content": "1. The ocean covers about 71% of Earth's surface.\n2. More than 80% of the ocean remains unexplored and unmapped.\n3. The Pacific Ocean is the largest and deepest ocean on Earth.\n4. The Mariana Trench is the deepest known point, reaching about 11,000",
+        "sha256": "8b5cae5fd09a61416d1c05bc4a69deacc0dc2255037056397eaf9fbe08345922",
+        "completion": 64,
+        "decode_ms": 18218.651681,
+        "draft_accepted": 37,
+        "draft_proposed": 58,
+        "prompt_tokens": 19
+      },
+      "code": {
+        "content": "# Palindrome Checker\n\n```python\ndef is_palindrome(s):\n    \"\"\"\n    Check if a string is a palindrome, ignoring spaces and case.\n    \n    Args:\n        s (str): The string to check.\n    \n    Returns:\n        bool: True if the string is a palindrome, False otherwise.\n   ",
+        "sha256": "cba961f7ba54be940cfab767e3b75e0db7200c13a8f3b044995782f50dc47b85",
+        "completion": 64,
+        "decode_ms": 13914.752653000001,
+        "draft_accepted": 45,
+        "draft_proposed": 60,
+        "prompt_tokens": 26
+      },
+      "cache_total": {
+        "hits_pct": 76.9,
+        "read_mib_token": 761.82,
+        "host_wait_ms": 202.05,
+        "allocated_gib": 79.98
+      },
+      "cache_intervals": [
+        {
+          "hits_pct": 62.7,
+          "read_mib_token": 1108.96,
+          "host_wait_ms": 284.85
+        },
+        {
+          "hits_pct": 78.5,
+          "read_mib_token": 682.83,
+          "host_wait_ms": 173.96
+        },
+        {
+          "hits_pct": 86.7,
+          "read_mib_token": 565.1,
+          "host_wait_ms": 165.07
+        }
+      ],
+      "dspark_resident_gib": 7.87
+    }
+  ]
+}

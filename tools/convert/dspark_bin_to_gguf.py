@@ -76,9 +76,24 @@ def put_kv_f32_array(out, key, values):
 
 
 def target_name(name: str) -> str:
+    """Map one libosmos mtp.* tensor name to DeepRiver's dflash GGUF names.
+
+    Dense per-stage tensors live under blk.N.*; the shared feature projection,
+    output norm, Markov heads and confidence head are top-level tensors.
+    """
     if not name.startswith("mtp."):
         raise ValueError(name)
     _, layer, rest = name.split(".", 2)
+    top = {
+        "main_norm.weight": "enc.output_norm.weight",
+        "main_proj.weight": "fc.weight",
+        "norm.weight": "output_norm.weight",
+        "markov_head.embed.weight": "markov_w1.weight",
+        "markov_head.head.weight": "markov_w2.weight",
+        "confidence_head.proj.weight": "conf_proj.weight",
+    }
+    if rest in top:
+        return top[rest]
     p = f"blk.{layer}."
     mapping = {
         "attn.attn_sink": "attn_sinks.weight",
@@ -103,20 +118,11 @@ def target_name(name: str) -> str:
         "hc_ffn_base": "hc_ffn_base.weight",
         "hc_ffn_fn": "hc_ffn_fn.weight",
         "hc_ffn_scale": "hc_ffn_scale.weight",
-        "main_norm.weight": "enc.output_norm.weight",
-        "main_proj.weight": "fc.weight",
-        "norm.weight": "output_norm.weight",
-        "markov_head.embed.weight": "markov_w1.weight",
-        "markov_head.head.weight": "markov_w2.weight",
-        "confidence_head.proj.weight": "conf_proj.weight",
     }
     if rest in mapping:
         return p + mapping[rest]
     if rest.startswith("ffn.experts."):
-        # ffn.experts.E.w1.weight -> ffn_gate_exps.weight
-        _, _, e, w, _ = rest.split(".")
-        kind = {"w1": "ffn_gate_exps", "w2": "ffn_down_exps", "w3": "ffn_up_exps"}[w]
-        return p + kind + ".weight"
+        raise ValueError("expert tensors are fused before naming: " + name)
     raise ValueError(name)
 
 
@@ -138,23 +144,52 @@ def main(argv=None):
     src_size = os.path.getsize(args.bin)
 
     entries = []  # (gguf_name, type_id, dims, payload)
+    # The engine binds one 3-D expert tensor per layer and projection
+    # (blk.N.ffn_*_exps.weight, dims [cols, rows, 128]); libosmos stores the
+    # 128 experts as separate per-expert tensors. Fuse them in expert order.
+    fused = {}  # (layer, w-kind) -> {dtype, shape, parts[E]}
     with open(args.bin, "rb") as f:
         for name, dtype, offset, nbytes, shape in tensors:
             f.seek(offset)
             data = f.read(nbytes)
             if len(data) != nbytes:
                 raise SystemExit(f"{name}: short read")
+            if ".ffn.experts." in name:
+                parts = name.split(".")
+                # mtp.L.ffn.experts.E.w{1,2,3}.weight
+                if len(parts) != 7 or parts[0] != "mtp" or parts[2] != "ffn" or parts[3] != "experts":
+                    raise SystemExit(f"{name}: unexpected expert tensor name")
+                layer, expert, kind = int(parts[1]), int(parts[4]), parts[5]
+                key = (layer, kind)
+                slot = fused.setdefault(key, {"dtype": dtype, "shape": list(shape), "parts": {}})
+                if slot["dtype"] != dtype or slot["shape"] != list(shape):
+                    raise SystemExit(f"{name}: inconsistent expert tensor metadata")
+                if expert in slot["parts"]:
+                    raise SystemExit(f"{name}: duplicate expert {expert}")
+                slot["parts"][expert] = data
+                continue
             gguf = target_name(name)
             gtype = TYPE_IDS[dtype]
             if dtype == "BF16" and (
-                name.endswith(("_norm.weight",)) or name.endswith("attn_norm.weight")
-                or name.endswith("ffn_norm.weight") or name.endswith("gate.weight")
+                name.endswith("_norm.weight") or name.endswith("norm.weight")
+                or name.endswith("gate.weight")
                 or name.endswith("confidence_head.proj.weight")
             ):
                 data = widen_bf16_to_f32(data)
                 gtype = 0
             dims = list(reversed(shape))
             entries.append((gguf, gtype, dims, data))
+
+    kind_name = {"w1": "ffn_gate_exps.weight", "w3": "ffn_up_exps.weight",
+                 "w2": "ffn_down_exps.weight"}
+    for (layer, kind), slot in sorted(fused.items()):
+        parts = slot["parts"]
+        if sorted(parts) != list(range(128)):
+            raise SystemExit(f"layer {layer} {kind}: expected 128 experts, got {len(parts)}")
+        gtype = TYPE_IDS[slot["dtype"]]
+        dims = list(reversed(slot["shape"])) + [128]
+        payload = b"".join(parts[e] for e in range(128))
+        entries.append((f"blk.{layer}.{kind_name[kind]}", gtype, dims, payload))
 
     kvs = []
 
@@ -207,6 +242,8 @@ def main(argv=None):
     kv_u32("dflash.hyper_connection.sinkhorn_iterations", 20)
     kv_f32("dflash.hyper_connection.epsilon", 1e-6)
     kv_bool("dflash.hyper_connection.single_pass", True)
+    kv_bool("dflash.has_confidence_head", True)
+    kv_bool("dflash.sample_from_anchor", True)
     kv_u32("dflash.block_size", 5)
     kv_i32_array("dflash.target_layers", [37, 38, 39])
     kv_u32("dflash.mask_token_id", 128799)
@@ -239,14 +276,11 @@ def main(argv=None):
 
     with open(args.out, "wb") as f:
         f.write(header)
-        written = len(header)
+        base = len(header)
         for (name, gtype, dims, data), toff in zip(entries, offsets):
-            target = written + toff
-            if target > written:
-                f.write(b"\0" * (target - written))
-                written = target
+            f.seek(base + toff)
             f.write(data)
-            written += len(data)
+        f.truncate(base + off)
 
     print(f"{args.out}: {len(entries)} tensors, {os.path.getsize(args.out)/1e9:.2f} GB")
     return 0

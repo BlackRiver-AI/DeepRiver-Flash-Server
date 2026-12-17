@@ -1,0 +1,13 @@
+{
+  "schema": "deepriver-native-long-context-v1",
+  "context": 1048576,
+  "prompt_tokens": 10348,
+  "cached_tokens": 0,
+  "prefill_ms": 80366.1,
+  "prefill_tps": 128.7,
+  "decode_ms": 2634.2,
+  "answer": "cobalt-orchid-47",
+  "finish": "stop",
+  "expert_cache_gib": 64,
+  "note": "native 10K needle at 1M context, 64 GiB expert cache"
+}

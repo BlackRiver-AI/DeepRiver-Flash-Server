@@ -557,19 +557,23 @@ about 55–75% of steady state while the cache settles after a process start; se
 ## 13. v0.4 native-precision validation
 
 Synthetic validation is not full-model validation. The table records which
-layer of evidence exists.
+layer of evidence exists (updated 2026-12-17 campaign III).
 
 | Check | Result |
 | --- | --- |
 | Converted tensor sample vs Hugging Face bytes (MXFP4 expert, MXFP8 dense, BF16 embedding) | **exact** (`tools/verify_native_sample.py`) |
-| MXFP4 single-row vs grouped expert GEMV, widths 1-8, gate/up and down | **bit-exact** (`expert_verify_bench_test`, new MXFP4 cases) |
+| MXFP4 single-row vs grouped expert GEMV, widths 1-8, gate/up and down | **bit-exact** (`expert_verify_bench_test`, MXFP4 cases) |
 | MXFP8 dense GEMV vs independent CPU decode | **pass** (`deepseek41flash_native_gemv_test`) |
 | MXFP4 expert GEMV vs independent CPU decode | **pass** (same test) |
-| Full native model load | pending the conversion |
-| Native prefill (8-row passes) | pending |
-| Native serial vs speculative equality | pending |
-| Native adapter equivalence | pending |
+| Full native model load + greedy answers | **pass**: 9 shards / 278.46 GiB, `Paris`, `4`, `DONE` |
+| Wide MXFP4 prefill (patch 0024) | **pass**: 2,355 unique tokens at 25,773 ms = 91.4 tok/s with 64 GiB cache; 16-row old path 9.2 tok/s equivalent |
+| Native DSpark drafter | **pass**: compact 4.68 GB IQ2_XS (4.31 GiB resident) and old 7.87 GiB drafter both load; greedy outputs byte-identical to serial on two 64-token prompts; compact +23%/+43% decode vs no DSpark at 80 GiB cache |
+| Native adapter equivalence | **pass**: 122 pairs compatible with native base; all 122 sites executed (`attn 40, experts 40, shexp 40, engram 2`); `lora_adapter_test` and `lora_runtime_test` PASS |
+| Native vision | **pass**: native-uncensored + VISION_ENABLED=1 answers `Blue` for a blue PNG (196 prompt tokens) |
+| Native 1M context | **pass**: `--context 1048576` loaded; 10,348-token depth-needle prompt answered `cobalt-orchid-47`; cold prefill 80.37 s (128.7 tok/s) at 64 GiB cache |
+| Turbo candidate profile | **candidate built**: 384/384 experts preserved, 126.60 GiB experts, native dense shard hardlinked; 320-token PPL 8.70 vs native 7.95; coding eval 9/13 same as native; 12.5 tok/s with compact DSpark at 92 GiB cache; see `docs/TURBO.md` |
 
-The capability file `config/native-capabilities.json` has `decode: true` after
-the three checks above; `prefill` and `adapter` stay false until the full-model
-checks run, so the native profiles remain unavailable and cannot fall back.
+The capability file `config/native-capabilities.json` has `decode: true`,
+`prefill: true`, `adapter: true` after these checks. Native profiles remain
+gated by that file and never fall back to the mixed checkpoint.
+
