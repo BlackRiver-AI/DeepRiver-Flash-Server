@@ -83,6 +83,12 @@ PROFILES = {
     "balanced": (8.0, 64.0),
     "performance": (6.0, 85.0),
     "maximum": (4.0, None),
+    # Workspace launches run under RuntimeAdmission, which keeps
+    # max(8 GiB, 8% of RAM) beyond the engine's footprint. The workspace
+    # profile keeps 12% of RAM (at least 12 GiB) so the same live memory
+    # calculation always fits that admission reserve; the cache still scales
+    # with context and with live MemAvailable.
+    "workspace": (12.0, None),
 }
 
 
@@ -201,8 +207,12 @@ def main(argv=None):
     host_fixed = device_fixed + args.cache_ram_bytes + host_overhead
 
     headroom_gib, cap_gib = PROFILES[args.profile]
-    headroom = int(max(headroom_gib * GIB,
-                       0.12 * total if args.profile == "safe" else 0))
+    if args.profile == "safe":
+        headroom = int(max(headroom_gib * GIB, 0.12 * total))
+    elif args.profile == "workspace":
+        headroom = int(max(headroom_gib * GIB, 0.12 * total))
+    else:
+        headroom = int(headroom_gib * GIB)
 
     host_room = available - host_fixed - headroom
     if gtt_total:
@@ -309,6 +319,10 @@ def main(argv=None):
         result["warnings"].append(
             "maximum profile leaves 4 GiB of host headroom and 2 GiB of GTT "
             "reserve; the desktop may become sluggish during long prefills")
+    if args.profile == "workspace":
+        result["warnings"].append(
+            f"workspace profile leaves {headroom / GIB:.1f} GiB of host headroom "
+            "for BlackRiver RuntimeAdmission (12% of RAM, at least 12 GiB)")
     if gtt_used and gtt_total and gtt_used > 0.05 * gtt_total:
         result["warnings"].append(
             f"{gtt_used / GIB:.1f} GiB of GTT is used by other workloads; the "

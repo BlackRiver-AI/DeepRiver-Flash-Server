@@ -230,3 +230,27 @@ server cache counters). This campaign ran the cold 10,348-token prefill and
 the 64/128-token compact-DSpark decode/acceptance measurements rather than the
 full 8x256 loop; the source-level measurement analysis above is what settles
 the cold-vs-incremental prefill discrepancy.
+
+## Workspace Native profiles (2026-12-17)
+
+The Workspace exposes four fixed-context native configurations on the shared
+lossless backbone and external MXFP8 Engram:
+
+| profile id | served name | context | adapter | drafter |
+|---|---|---:|---|---|
+| `native-256k` | DeepRiver-V4.1-Flash-Native — 256K | 262,144 | none | compact IQ2_XS DSpark |
+| `native-1m` | DeepRiver-V4.1-Flash-Native — 1M | 1,048,576 | none | compact IQ2_XS DSpark |
+| `native-uncensored-256k` | DeepRiver-V4.1-Flash-Native-Uncensored — 256K | 262,144 | AtomicChat LoRA | compact IQ2_XS DSpark |
+| `native-uncensored-1m` | DeepRiver-V4.1-Flash-Native-Uncensored — 1M | 1,048,576 | AtomicChat LoRA | compact IQ2_XS DSpark |
+
+`start.sh --profile` enforces the declared context exactly (a mismatching
+`--context` is rejected), resolves the compact DSpark GGUF through
+`NATIVE_DSPARK_MODEL` (derived from the checkpoint layout when unset), and
+applies the adapter only to the Uncensored profiles. Expert cache is still
+calculated by preflight from live memory and the selected context; Workspace
+managed launches use the admission-aware `workspace` memory profile (12% RAM
+headroom) so RuntimeAdmission admits the launch. Each configuration passed a
+managed startup/streaming/reasoning/tool/vision smoke test at its exact declared
+context (no full-length-context claim). The legacy `native` and
+`native-uncensored` profiles remain available and also use the compact drafter.
+`turbo` is marked experimental and is hidden from the Workspace picker.

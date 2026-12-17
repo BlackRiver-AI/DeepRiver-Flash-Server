@@ -116,12 +116,13 @@ def test_kv_accounting():
 
 
 def test_profiles():
-    check(set(memory_budget.PROFILES) == {"safe", "balanced", "performance", "maximum"},
+    check(set(memory_budget.PROFILES) == {"safe", "balanced", "performance", "maximum", "workspace"},
           "profile names")
     check(memory_budget.PROFILES["safe"][1] == 32.0, "safe cap 32 GiB")
     check(memory_budget.PROFILES["balanced"][1] == 64.0, "balanced cap 64 GiB")
     check(memory_budget.PROFILES["performance"][1] == 85.0, "performance cap 85 GiB")
     check(memory_budget.PROFILES["maximum"][1] is None, "maximum is uncapped")
+    check(memory_budget.PROFILES["workspace"][1] is None, "workspace is uncapped")
 
 
 def test_env_parser():

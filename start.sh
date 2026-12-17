@@ -23,6 +23,7 @@ WAIT_READY=0
 PRINT_ONLY=0
 ALLOW_COEXIST_CLI=0
 PROFILE_ID=""
+PROFILE_CONTEXT=""
 LIST_PROFILES=0
 CONTEXT_CLI=""
 
@@ -100,6 +101,13 @@ if [[ -r "$local_config" ]]; then
   # shellcheck source=/dev/null
   source "$local_config"
   set +a
+fi
+
+# A caller (BlackRiver Workspace) may request the stricter admission-aware
+# memory profile for this launch; direct CLI runs keep config/deepriver.env's
+# MEMORY_PROFILE. The preflight still computes the cache from live memory.
+if [[ -n "${DEEPRIVER_MEMORY_PROFILE:-}" ]]; then
+  MEMORY_PROFILE="$DEEPRIVER_MEMORY_PROFILE"
 fi
 
 : "${HOST:=127.0.0.1}"
@@ -286,6 +294,8 @@ if [[ -n "$PROFILE_ID" ]]; then
   : "${p_backbone:=mixed}"
   p_engram="$(profile_field "$PROFILE_ID" engram)"
   p_adapter="$(profile_field "$PROFILE_ID" adapter)"
+  p_context="$(profile_field "$PROFILE_ID" context || true)"
+  p_dspark="$(profile_field "$PROFILE_ID" dspark || true)"
   if [[ "$p_backbone" == native ]]; then
     n_root="$(native_model_root)"
     n_first="$(native_first_shard)"
@@ -362,6 +372,46 @@ if [[ -n "$PROFILE_ID" ]]; then
       : "${DS41_LORA_SCALE:=1}"
       export DS41_LORA_SCALE ;;
   esac
+  # Profiles that name a context window are distinct configurations and fix it
+  # exactly; a conflicting --context is rejected below rather than silently
+  # serving a window that is not the selected profile.
+  if [[ -n "$p_context" ]]; then
+    if ! [[ "$p_context" =~ ^[0-9]+$ ]] || (( p_context < 512 || p_context > 2097152 )); then
+      echo "start.sh: profile '$PROFILE_ID' has an invalid context '$p_context'" >&2
+      exit 2
+    fi
+    PROFILE_CONTEXT="$p_context"
+    CONTEXT="$p_context"
+    export CONTEXT
+  fi
+  # The validated compact IQ2_XS DSpark drafter is selected declaratively so
+  # native profiles never depend on whichever drafter a site config names.
+  case "$p_dspark" in
+    '') ;;
+    compact)
+      n_dspark="${NATIVE_DSPARK_MODEL:-${COMPACT_DSPARK_MODEL:-}}"
+      if [[ -z "$n_dspark" ]]; then
+        dspark_base="${MODEL_HOME:-$(dirname -- "${MODEL_ROOT:-}")}"
+        dspark_base="$(dirname -- "$dspark_base")"
+        n_dspark="$dspark_base/DeepSeek-V4.1-Flash-1214-DSpark-IQ2XS/DeepSeek-V4.1-Flash-1214-DSpark-IQ2XS.gguf"
+      fi
+      if [[ ! -r "$n_dspark" ]]; then
+        echo "start.sh: profile '$PROFILE_ID' needs the compact IQ2_XS DSpark drafter; set NATIVE_DSPARK_MODEL (looked for: $n_dspark)" >&2
+        exit 2
+      fi
+      DSPARK_MODEL="$n_dspark"
+      DSPARK_ENABLED=1
+      export DSPARK_MODEL DSPARK_ENABLED
+      ;;
+    none|off)
+      DSPARK_ENABLED=0
+      export DSPARK_ENABLED
+      ;;
+    *)
+      echo "start.sh: profile '$PROFILE_ID' has an unknown dspark selector '$p_dspark'" >&2
+      exit 2
+      ;;
+  esac
   # The published profile name is primary; the v0.2 identifier stays a working
   # alias so existing clients keep resolving.
   SERVED_MODEL_NAME="$p_name"
@@ -414,8 +464,14 @@ if [[ -n "${CONTEXT_CLI:-}" ]]; then
     echo "start.sh: --context must be 512..2097152 tokens" >&2
     exit 2
   fi
+  if [[ -n "$PROFILE_CONTEXT" && "$CONTEXT_CLI" != "$PROFILE_CONTEXT" ]]; then
+    echo "start.sh: profile '$PROFILE_ID' is fixed at $PROFILE_CONTEXT tokens; --context $CONTEXT_CLI would not match it" >&2
+    exit 2
+  fi
   CONTEXT="$CONTEXT_CLI"
-  say "  context override  $CONTEXT tokens for this start"
+  if [[ -z "$PROFILE_CONTEXT" ]]; then
+    say "  context override  $CONTEXT tokens for this start"
+  fi
 fi
 fail() { printf 'start.sh: %s\n' "$*" >&2; exit 1; }
 
@@ -539,13 +595,20 @@ if [[ -n "${DS41_LORA:-}" ]]; then
 fi
 
 print_config() {
-  "$PYTHON3" - "$PRE_JSON" "$SERVED_MODEL_NAME" "${CACHE_DISK:-off}" "$THINK" "$REASONING_EFFORT" <<'PYEOF'
+  "$PYTHON3" - "$PRE_JSON" "$SERVED_MODEL_NAME" "${CACHE_DISK:-off}" "$THINK" "$REASONING_EFFORT" "$CACHE_BYTES" "${DS41_LORA:-}" <<'PYEOF'
 import json, sys
-path, served, cache_disk, think, effort = sys.argv[1:]
+path, served, cache_disk, think, effort, cache_bytes_arg, adapter = sys.argv[1:]
 d = json.load(open(path))
 cfg = d["config"]
 mb = d["budget"]
 b, m, c, alloc = mb["budget"], mb["model"], mb["expert_cache"], mb["allocations"]
+# The adapter reserve is carved out of the preflight cache after the budget;
+# report the cache the engine is actually given, not the pre-adapter ceiling.
+cache_bytes = int(cache_bytes_arg) if cache_bytes_arg else int(c["bytes"])
+cache_gib = cache_bytes / 1024**3
+routed_bytes = m["routed_experts_gib"] * 1024**3
+cache_share = 0.0 if routed_bytes <= 0 else 100.0 * cache_bytes / routed_bytes
+cache_equiv = int(cache_bytes) // int(m["per_expert_bytes"]) if m.get("per_expert_bytes") else 0
 print("BlackRiver DeepRiver Flash Server -- resolved configuration")
 print(f"  binary            {cfg['binary']}")
 print(f"  served model      {served}")
@@ -566,8 +629,8 @@ print(f"  host        MemTotal {b['mem_total_gib']:.1f}  MemAvailable {b['mem_av
 print(f"  host room   {b['host_room_gib']:.2f} GiB after our allocations and {b['headroom_gib']:.1f} GiB headroom")
 if b["gtt_total_gib"]:
     print(f"  gtt         total {b['gtt_total_gib']:.1f}  foreign {b['gtt_foreign_gib']:.1f}  room {b['gtt_room_gib']:.2f} GiB")
-print(f"  expert cache {c['gib']:.2f} GiB = {c['share_of_experts_pct']:.1f}% of {m['routed_experts_gib']:.2f} GiB routed experts "
-      f"(~{c['experts_equivalent']:,} rows), limited by {c['limited_by']}")
+print(f"  expert cache {cache_gib:.2f} GiB = {cache_share:.1f}% of {m['routed_experts_gib']:.2f} GiB routed experts "
+      f"(~{cache_equiv:,} rows), limited by {c['limited_by']}")
 if c["cap_gib"]:
     print(f"  profile cap  {c['cap_gib']:.0f} GiB (ceiling, not an allocation)")
 print(f"  engram       {m['engram_on_disk_gib']:.2f} GiB on NVMe, read row by row")
