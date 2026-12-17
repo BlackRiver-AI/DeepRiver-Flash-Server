@@ -571,7 +571,11 @@ layer of evidence exists (updated 2026-12-17 campaign III).
 | Native adapter equivalence | **pass**: 122 pairs compatible with native base; all 122 sites executed (`attn 40, experts 40, shexp 40, engram 2`); `lora_adapter_test` and `lora_runtime_test` PASS |
 | Native vision | **pass**: native-uncensored + VISION_ENABLED=1 answers `Blue` for a blue PNG (196 prompt tokens) |
 | Native 1M context | **pass**: `--context 1048576` loaded; 10,348-token depth-needle prompt answered `cobalt-orchid-47`; cold prefill 80.37 s (128.7 tok/s) at 64 GiB cache |
-| Turbo candidate profile | **candidate built**: 384/384 experts preserved, 126.60 GiB experts, native dense shard hardlinked; 320-token PPL 8.70 vs native 7.95; coding eval 9/13 same as native; 12.5 tok/s with compact DSpark at 92 GiB cache; see `docs/TURBO.md` |
+| MXFP8 dense matrix-core path (type 43, patch 0025) | **pass**: `native_gemv_test` matches independent CPU decode; native N=4/8 batch logits equal serial bit-for-bit |
+| Sub-expert streaming waves / piece readiness (patch 0025) | **pass**: `expert_stream_test` covers `PartsReady`/`DemandDone`/`DemandFailed`, prefetch cancellation/isolation and mixed-class slot reuse; native N=4/8 probe equals serial |
+| Adaptive DSpark depth (patch 0025) | **pass**: `ds41_v41_logit_margin` kernel test (top1-top2, ties, single finite); `draft_sampling_test` covers learned confidence; greedy outputs unaffected by width policy |
+| Legacy Turbo candidate (preserved archive) | **archived**: 384/384 experts, 126.60 GiB experts, native dense shard hardlinked; 320-token PPL 8.70 vs native 7.95; coding eval 9/13; 12.5 tok/s with compact DSpark at 92 GiB cache; manifest/recipe/results in `reports/legacy-turbo-20261217/` |
+| Rebuilt zero-1-bit Turbo | **in progress / results in report 0026**: 139.91 GiB plan with IQ2+ types and activation imatrix, rebuilt from native without downloads; quality and performance measured against Flash/Native before promotion |
 
 The capability file `config/native-capabilities.json` has `decode: true`,
 `prefill: true`, `adapter: true` after these checks. Native profiles remain

@@ -103,21 +103,27 @@ Preflight gates, in order, with their exit codes:
 
 ### Model profiles
 
-Four published names share one backbone and differ only in which Engram table
-is streamed and whether an adapter is applied. Both are startup-time choices,
-so a profile never duplicates a weight or reloads the backbone.
+Profiles are startup-time presets: they select a backbone, an Engram table,
+an optional adapter, an optional fixed context and a DSpark drafter. A profile
+never duplicates a weight or reloads the backbone.
 
 ```
 ./start.sh --list-profiles            # id, engram, adapter, availability
 ./start.sh --profile high-uncensored --yes --wait
 ```
 
-| id | name | Engram | adapter |
-| --- | --- | --- | --- |
-| `flash` | DeepRiver-V4.1-Flash | embedded IQ4_NL | none |
-| `flash-uncensored` | DeepRiver-V4.1-Flash-Uncensored | embedded IQ4_NL | AtomicChat rank 1 |
-| `high` | DeepRiver-V4.1-Flash-High | external MXFP8 | none |
-| `high-uncensored` | DeepRiver-V4.1-Flash-High-Uncensored | external MXFP8 | AtomicChat rank 1 |
+| id | backbone | Engram | adapter | notes |
+| --- | --- | --- | --- | --- |
+| `flash` | mixed IQ2_XXS | embedded IQ4_NL | none | standard default |
+| `flash-uncensored` | mixed IQ2_XXS | embedded IQ4_NL | AtomicChat rank 1 | |
+| `high` | mixed IQ2_XXS | external MXFP8 | none | |
+| `high-uncensored` | mixed IQ2_XXS | external MXFP8 | AtomicChat rank 1 | |
+| `native-256k` | native lossless | external MXFP8 | none | fixed 262,144 context; compact DSpark |
+| `native-1m` | native lossless | external MXFP8 | none | fixed 1,048,576 context; compact DSpark |
+| `native-uncensored-256k` | native lossless | external MXFP8 | AtomicChat rank 1 | fixed 262,144 context; compact DSpark |
+| `native-uncensored-1m` | native lossless | external MXFP8 | AtomicChat rank 1 | fixed 1,048,576 context; compact DSpark |
+| `native` / `native-uncensored` | native lossless | external MXFP8 | none / AtomicChat | legacy CLI profiles, arbitrary context; compact DSpark |
+| `turbo` | Turbo candidate | external MXFP8 | none | **experimental**, hidden from the Workspace picker; compact DSpark |
 
 The profile name is the primary served identifier and
 `blackriver-deepriver-flash-1214` stays a working alias for existing clients.

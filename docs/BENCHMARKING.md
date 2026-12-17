@@ -242,6 +242,37 @@ mix a `stats.py` rate with a campaign median in the same table.
 
 ---
 
+### 3.11 Profile benchmark and Turbo quality comparison (v0.4)
+
+`benchmarks/profile_bench.py` runs one identical workload set against a
+running profile: warm-up, three greedy 128-token decode prompts (code, prose,
+reasoning, one warm-up plus three measured runs each), the ocean-128 prompt
+used for the legacy Turbo evaluation, a four-turn growing agent chat (96 tokens
+per turn), and a cold 4,096-token unique prefill. It records the server's own
+`usage` counters (including draft tokens/accepted), text hashes and timings.
+
+```sh
+./start.sh --yes --wait --profile flash --context 32768
+python3 benchmarks/profile_bench.py --model DeepRiver-V4.1-Flash --name flash \
+  --out benchmarks/data/campaign-v-flash.json
+./stop.sh
+./start.sh --yes --wait --profile native --context 32768
+python3 benchmarks/profile_bench.py --model DeepRiver-V4.1-Flash-Native --name native \
+  --out benchmarks/data/campaign-v-native.json
+./stop.sh
+./start.sh --yes --wait --profile turbo --context 32768
+python3 benchmarks/profile_bench.py --model DeepRiver-V4.1-Flash-Turbo --name turbo \
+  --out benchmarks/data/campaign-v-turbo.json
+./stop.sh
+```
+
+Teacher-forced quality uses `ds41_load_probe --decode IDS --batch --out DIR`
+followed by `build/src/tools/models/deepseek41flash/compare_logits.py IDS
+REF_DIR RUN_DIR...`; the v0.4 comparison uses the 320-token held-out set
+`artifacts/v0.4-turbo/logits-compare-campaign-v.txt` with Native as reference
+and Flash/High/Turbo as runs. Greedy executed coding tasks use
+`benchmarks/turbo_eval.py --model <served-name> --out <json>`.
+
 ## 4. Published numbers and their source
 
 | Claim | Source file |
@@ -421,7 +452,7 @@ campaign records when you want a number other people can reproduce.
 ## 8. Reporting template
 
 ```
-build:         gufo 0.42.0-deepriver (adb90a3…) + patches 0001-0006
+build:         gufo 0.42.0-deepriver (adb90a3…) + patches 0001-0025
 binary sha256: <64 hex>
 profile/cache: maximum, <n> GiB (<n> % of the 123.00 GiB routed experts)
 context:       1048576, sessions 1

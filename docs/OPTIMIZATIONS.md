@@ -352,3 +352,43 @@ verification width (5 rows / 30 distinct: 1.089 versus 0.945 ms), with all 84
 bit-exact cases still passing. The interleaved body is not spilling, and the
 two independent decodes provide instruction-level parallelism. Reverted; see
 `reports/v03-p7-verification.md` §9.
+
+---
+
+## Patch 0025 — v0.4 campaign IV: streaming waves, MXFP8 matrix cores, adaptive DSpark
+
+**Motivation.** Native and Turbo profiles stream expert weights from NVMe while
+the GPU waits; the previous overlap only launched resident gate/up rows and
+waited for the whole demand phase. The native backbone also fell back to
+16-row MXFP8 dense GEMV chunks for wide prefill, and DSpark width ignored per-row
+confidence margin and target cache residency.
+
+**Changes.**
+
+- **MXFP8 dense matrix-core path (`ds41_dense_f16`, type 43).** Native MXFP8
+  weights decode exact FP16 lanes (E8M0 scale + E4M3 values) into the shared
+  256x128 FP16 WMMA kernel; `native_gemv_test` checks the CPU decode and native
+  N=4/8 batch logits equal serial logits bit-for-bit.
+- **Sub-expert streaming (`expert_stream` + `v41_decode`).** Each read task
+  carries its `(expert, piece)` identity; completion atomics expose
+  `PartsReady(layer, expert, mask)`, `DemandDone()` and `DemandFailed()`. Inside
+  the demand phase, small route batches (<=128 slots) launch resident rows,
+  then gate+up waves as pieces 0/1 finish and down rows as piece 2 finishes.
+  Dropped rows are zeroed explicitly. Larger prefill batches keep the resident
+  hit overlap and finish miss rows after the read phase.
+- **Deterministic stall-time lookahead.** Next-layer router lookahead for small
+  batches triggers on a fixed 16 MiB unguessed cold-demand byte threshold,
+  independent of measured timing; large prompt batches keep lookahead.
+- **Adaptive DSpark depth.** `ds41_v41_logit_margin` computes top1-top2 logit
+  margin per draft row; the session combines it with learned confidence and
+  target expert-cache residency and scales verification cost by cache coldness.
+  Greedy emitted tokens remain unchanged by the width policy.
+- **Cache allocation.** `Store::acquire` reuses the smallest free slot of the
+  same or larger size class before growing a new chunk, so mixed-type layers
+  do not waste cache budget while a larger free slot exists.
+
+**Verification.** `native_gemv_test` (MXFP8 dense + logit margin),
+`draft_sampling_test`, `expert_stream_test` (sub-expert readiness, prefetch
+cancellation/isolation, larger-class slot reuse), and backbone probes on Flash,
+High and Native (48-token tool-planning prompt, 8 greedy tokens, 32 GiB cache)
+pass. See [`reports/0025-campaign-iv-handoff.md`](../reports/0025-campaign-iv-handoff.md) and [`reports/0026-zero1bit-turbo-handoff.md`](../reports/0026-zero1bit-turbo-handoff.md) for measured results.

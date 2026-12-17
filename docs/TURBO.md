@@ -26,29 +26,34 @@ decodes each expert with ggml's reference decoders, quantizes with
 llama.cpp's ggml quantizers (`IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`,
 `IQ3_XXS`, `MXFP4`), and writes GGUF expert tensors in the layout DeepRiver's
 engine binds (`[cols, rows, 384]`, one type per tensor; gate/up share one type
-per layer, down can differ). It uses 256-value blocks and a uniform importance
-vector unless a future imatrix is supplied; that limitation is explicit in the
-reports below.
+per layer, down can differ). It uses 256-value blocks and an activation-based
+importance matrix captured from calibration decode (or a uniform vector when no
+imatrix is supplied).
 
 Subcommands:
 
 - `measure` — staged search. For representative layers/projections and candidate
   types, quantizes sampled experts from the native reference, dequantizes and
-  records relative reconstruction RMSE, bytes/expert and quantize time.
+  records relative reconstruction RMSE, bytes/expert and quantize time. With
+  `--imatrix` the quantizer weights error by captured activation importance.
 - `build` — complete requantization from native MXFP4 using a `plan.json`
-  (`brquant build --source ... --mixed ...` is not needed for a pure build:
-  `brquant build --source NATIVE --out DIR --plan PLAN --threads N`).
+  (`brquant build --source ... --plan ...`), optional `--imatrix`.
 - `assemble` — writes a complete 9-shard Turbo split from a plan. For each
   tensor it copies the existing pre-quantized bytes when a reference mixed
   checkpoint already stores the planned type (avoiding a duplicate
   quantization pass), copies native MXFP4 bytes when the plan keeps MXFP4, and
-  otherwise requantizes from native MXFP4 with `brquant`. Every source decision
-  is recorded in `turbo-manifest.json` under `tensor_sources`.
+  otherwise requantizes from native MXFP4 with `brquant` (and `--imatrix` when
+  supplied). Every source decision is recorded in `turbo-manifest.json` under
+  `tensor_sources`.
+- `build` and `assemble` check free disk space before creating output: the
+  planned expert shards plus a 10% (minimum 8 GiB) safety margin must fit;
+  otherwise they exit without writing or deleting anything.
 
 ### `tools/turbo/plan_recipe.py`
 
-Combines the three independent signals into one `(gate_up, down)` precision pair
-per layer (the grain the engine supports; per-expert mixed types within one
+Combines the three independent signals (plus optional activation-imatrix
+concentration statistics in the report) into one `(gate_up, down)` precision
+pair per layer (the grain the engine supports; per-expert mixed types within one
 tensor are not a GGUF layout the engine accepts) and writes `plan.json` plus a
 comparison/sweep report:
 
@@ -224,3 +229,16 @@ native dense shard cannot be produced safely beside the existing checkpoints
 on the 152 GiB-free volume without deleting existing models. Full Turbo
 checkpoint generation stays gated on explicit authorization to replace the
 existing Turbo directory or free disk.
+
+## 6. Legacy candidate archive
+
+The first experimental Turbo checkpoint was deleted on 2026-12-17 with explicit
+authorization to make room for the zero-1-bit rebuild. Its manifest,
+quantization recipe, evaluation results and the native-dense-shard hardlink
+verification are preserved in `reports/legacy-turbo-20261217/`:
+`turbo-manifest.json`, `plan-delta.json`, `plan-120.json`,
+`recipe-report-120.json`, `eval-turbo-92gib.json`, `eval-dspark.json`,
+`coding-eval-turbo-final.json`, `logits-compare.txt`, `hardlink-before.txt` and
+`hardlink-after-delete.txt`. Deleting the Turbo directory changed the native
+dense shard's link count from 2 to 1 while its inode and sha256 stayed
+identical; all other checkpoints and BlackRiver Workspace were untouched.
