@@ -274,6 +274,87 @@ struct Types {
   static bool DownOk(int t) { return GateUpOk(t) || t == GGML_TYPE_IQ3_XXS; }
 };
 
+int ParseJsonInt(const std::string& s, const std::string& key, size_t from);
+
+// Activation-based importance matrix captured from calibration decode
+// (DS41_IMATRIX_DUMP=path.json). gate[layer][dim] weights routed gate/up input
+// columns; down[layer][ff] weights routed down input columns. Rows are
+// normalised to mean 1 so the ggml quantizers see comparable scales.
+struct Imatrix {
+  std::vector<std::vector<float>> gate, down;
+  bool loaded = false;
+  const std::vector<float>* Get(int layer, int kind, uint64_t cols) const {
+    if (!loaded || layer < 0) return nullptr;
+    const auto& rows = kind == 1 ? down : gate;
+    if ((size_t)layer >= rows.size()) return nullptr;
+    const auto& v = rows[(size_t)layer];
+    return v.size() == cols ? &v : nullptr;
+  }
+};
+
+Imatrix LoadImatrix(const std::string& path) {
+  std::ifstream in(path);
+  if (!in) Die("cannot open imatrix " + path);
+  std::string s((std::istreambuf_iterator<char>(in)),
+                std::istreambuf_iterator<char>());
+  int layers = ParseJsonInt(s, "layers", 0);
+  int dim = ParseJsonInt(s, "dim", 0);
+  int ff = ParseJsonInt(s, "ff", 0);
+  if (layers <= 0 || dim <= 0 || ff <= 0)
+    Die("imatrix: missing layers/dim/ff header");
+  const auto parse = [&](const char* key, int width) {
+    std::vector<std::vector<float>> rows;
+    const std::string k = std::string("\"") + key + "\"";
+    const size_t at = s.find(k);
+    if (at == std::string::npos) Die("imatrix: missing " + std::string(key));
+    size_t p = s.find('[', at + k.size());
+    if (p == std::string::npos) Die("imatrix: bad " + std::string(key));
+    const char* c = s.c_str() + p;
+    const char* end = s.c_str() + s.size();
+    const size_t want = (size_t)layers * width;
+    std::vector<float> flat;
+    flat.reserve(want);
+    while (c < end && flat.size() < want) {
+      if ((*c >= '0' && *c <= '9') || *c == '-' || *c == '+' || *c == '.') {
+        char* next = nullptr;
+        const float v = std::strtof(c, &next);
+        if (next == c) { ++c; continue; }
+        flat.push_back(v);
+        c = next;
+      } else {
+        ++c;
+      }
+    }
+    if (flat.size() != want)
+      Die("imatrix: truncated " + std::string(key));
+    rows.resize((size_t)layers);
+    for (int l = 0; l < layers; ++l) {
+      auto& row = rows[(size_t)l];
+      row.assign(flat.begin() + (size_t)l * width,
+                 flat.begin() + (size_t)(l + 1) * width);
+      double mean = 0.0;
+      int count = 0;
+      for (float& v : row) {
+        if (!std::isfinite(v) || v < 0.0f) v = 0.0f;
+        mean += v;
+        ++count;
+      }
+      mean = count ? mean / count : 0.0;
+      if (mean > 0.0) {
+        for (float& v : row) v = std::max(1e-4f, (float)(v / mean));
+      } else {
+        std::fill(row.begin(), row.end(), 1.0f);
+      }
+    }
+    return rows;
+  };
+  Imatrix m;
+  m.gate = parse("gate", dim);
+  m.down = parse("down", ff);
+  m.loaded = true;
+  return m;
+}
+
 struct TensorLoc {
   const Shard* shard = nullptr;
   const Tensor* tensor = nullptr;
@@ -353,6 +434,40 @@ std::string ParseJsonStr(const std::string& s, const std::string& key, size_t fr
   return m[1].str();
 }
 
+// Refuses to start writing a checkpoint when the target filesystem cannot
+// hold the planned expert shards plus a safety margin; existing checkpoints
+// are never deleted to make room.
+void RequireDiskFor(const std::string& out_dir,
+                    const std::vector<Shard>& source,
+                    const std::map<int, PlanEntry>& plan) {
+  uint64_t planned = 0;
+  for (size_t si = 1; si < source.size(); ++si)
+    for (const Tensor& t : source[si].tensors) {
+      int layer = LayerOf(t.name), proj = ProjOf(t.name);
+      auto it = plan.find(layer);
+      if (it == plan.end()) continue;
+      int nt = proj == 0 ? it->second.gate_up : it->second.down;
+      uint64_t rows = 1;
+      for (size_t d = 1; d < t.dims.size(); ++d) rows *= t.dims[d];
+      planned += (uint64_t)ggml_row_size((ggml_type)nt, (int64_t)t.dims[0]) * rows;
+    }
+  std::error_code ec;
+  fs::path p = fs::absolute(out_dir, ec);
+  while (!p.empty() && !fs::exists(p, ec) && p.has_parent_path()) p = p.parent_path();
+  const auto sp = fs::space(p, ec);
+  if (ec) return;
+  const uint64_t margin = std::max<uint64_t>(8ull << 30, planned / 10);
+  if (sp.available < planned + margin) {
+    char msg[512];
+    std::snprintf(msg, sizeof msg,
+                  "insufficient disk space for %s: need %.1f GiB (%.1f planned + %.1f safety), only %.1f GiB free; existing models are left untouched",
+                  out_dir.c_str(), (double)(planned + margin) / (1ull << 30),
+                  (double)planned / (1ull << 30), (double)margin / (1ull << 30),
+                  (double)sp.available / (1ull << 30));
+    Die(msg);
+  }
+}
+
 std::map<int, PlanEntry> ReadPlan(const std::string& path) {
   std::ifstream in(path);
   if (!in) Die("cannot open plan " + path);
@@ -409,7 +524,8 @@ LocMap BuildLocMap(const std::vector<Shard>& shards) {
 // --------------------------- measure ---------------------------------------
 
 int CmdMeasure(int argc, char** argv) {
-  std::string source, out_path, types_arg = "IQ2_XS,IQ2_XXS,IQ1_S", layers_arg;
+  std::string source, out_path, types_arg = "IQ2_XS,IQ2_XXS,IQ1_S", layers_arg,
+      imatrix_path;
   int experts = 8, threads = 8;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -420,6 +536,7 @@ int CmdMeasure(int argc, char** argv) {
     else if (a == "--experts") experts = std::atoi(next().c_str());
     else if (a == "--threads") threads = std::atoi(next().c_str());
     else if (a == "--out") out_path = next();
+    else if (a == "--imatrix") imatrix_path = next();
     else Die("measure: bad argument " + a);
   }
   if (source.empty() || out_path.empty()) Die("measure: --source and --out required");
@@ -441,6 +558,8 @@ int CmdMeasure(int argc, char** argv) {
     std::string it;
     while (std::getline(ss, it, ',')) layers.push_back(std::atoi(it.c_str()));
   }
+  Imatrix imx;
+  if (!imatrix_path.empty()) imx = LoadImatrix(imatrix_path);
   auto shards = ReadSplit(source);
   auto locs = BuildLocMap(shards);
   for (int t : types) ggml_quantize_init((ggml_type)t);
@@ -500,6 +619,8 @@ int CmdMeasure(int argc, char** argv) {
       if (g.size() < n) g.resize(n);
       if (q.size() < out_per) q.resize(out_per);
       if (im.size() < cols) im.assign(cols, 1.0f);
+      const auto* impv = imx.Get(tk.layer, tk.proj == 2 ? 1 : 0, cols);
+      const float* imp = impv ? impv->data() : im.data();
       int fd = open(loc->shard->path.c_str(), O_RDONLY);
       if (fd < 0) Die("measure: open source failed");
       double sse = 0, energy = 0, qms = 0;
@@ -515,7 +636,7 @@ int CmdMeasure(int argc, char** argv) {
         } else {
           auto t0 = std::chrono::steady_clock::now();
           size_t wrote = ggml_quantize_chunk((ggml_type)tk.type, f.data(), q.data(),
-                                             0, (int64_t)rows, (int64_t)cols, im.data());
+                                             0, (int64_t)rows, (int64_t)cols, imp);
           auto t1 = std::chrono::steady_clock::now();
           qms += std::chrono::duration<double, std::milli>(t1 - t0).count();
           if (wrote != out_per) Die("measure: quantize size mismatch");
@@ -613,7 +734,7 @@ bool WriteShardHeader(FILE* f, const Shard& src, const std::vector<Tensor>& tens
 }
 
 int CmdBuild(int argc, char** argv) {
-  std::string source, out_dir, plan_path;
+  std::string source, out_dir, plan_path, imatrix_path;
   int threads = 12;
   bool force = false;
   for (int i = 1; i < argc; ++i) {
@@ -623,14 +744,18 @@ int CmdBuild(int argc, char** argv) {
     else if (a == "--out") out_dir = next();
     else if (a == "--plan") plan_path = next();
     else if (a == "--threads") threads = std::atoi(next().c_str());
+    else if (a == "--imatrix") imatrix_path = next();
     else if (a == "--force") force = true;
     else Die("build: bad argument " + a);
   }
   if (source.empty() || out_dir.empty() || plan_path.empty())
     Die("build: --source --out --plan required");
   auto plan = ReadPlan(plan_path);
+  Imatrix imx;
+  if (!imatrix_path.empty()) imx = LoadImatrix(imatrix_path);
   auto shards = ReadSplit(source);
   if (shards.size() < 2) Die("build: expected split shards");
+  RequireDiskFor(out_dir, shards, plan);
   fs::create_directories(out_dir);
   for (int t : {GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M, GGML_TYPE_IQ2_XXS,
                 GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS,
@@ -759,10 +884,12 @@ int CmdBuild(int argc, char** argv) {
         } else {
           if (f.size() < cols * rows) f.resize(cols * rows);
           if (im.size() < cols) im.assign(cols, 1.0f);
+          const auto* impv = imx.Get(LayerOf(st.name), ProjOf(st.name) == 1 ? 1 : 0, cols);
+          const float* imp = impv ? impv->data() : im.data();
           DecodeMxfp4(in.data(), f.data(), cols * rows);
           size_t wrote = ggml_quantize_chunk((ggml_type)ot.type, f.data(), q.data(),
                                              0, (int64_t)rows, (int64_t)cols,
-                                             im.data());
+                                             imp);
           if (wrote != out_per) Die("build: quantize size mismatch");
           write_src = q.data();
           write_len = out_per;
@@ -815,7 +942,7 @@ int CmdBuild(int argc, char** argv) {
 // are copied byte for byte), copies native MXFP4 tensors when the plan keeps
 // MXFP4, and runs brquant only for the planned tensors whose type differs.
 int CmdAssemble(int argc, char** argv) {
-  std::string native_dir, mixed_dir, out_dir, plan_path, only_arg;
+  std::string native_dir, mixed_dir, out_dir, plan_path, only_arg, imatrix_path;
   int threads = 16;
   bool force = false;
   for (int i = 1; i < argc; ++i) {
@@ -827,12 +954,15 @@ int CmdAssemble(int argc, char** argv) {
     else if (a == "--plan") plan_path = next();
     else if (a == "--threads") threads = std::atoi(next().c_str());
     else if (a == "--only") only_arg = next();
+    else if (a == "--imatrix") imatrix_path = next();
     else if (a == "--force") force = true;
     else Die("assemble: bad argument " + a);
   }
   if (native_dir.empty() || mixed_dir.empty() || out_dir.empty() || plan_path.empty())
     Die("assemble: --native --mixed --out --plan required");
   auto plan = ReadPlan(plan_path);
+  Imatrix imx;
+  if (!imatrix_path.empty()) imx = LoadImatrix(imatrix_path);
   std::set<uint32_t> only;
   if (!only_arg.empty()) {
     std::stringstream ss(only_arg);
@@ -841,6 +971,7 @@ int CmdAssemble(int argc, char** argv) {
   }
   auto native = ReadSplit(native_dir);
   auto mixed = ReadSplit(mixed_dir);
+  RequireDiskFor(out_dir, native, plan);
   fs::create_directories(out_dir);
   for (int t : {GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M, GGML_TYPE_IQ2_XXS,
                 GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS,
@@ -1039,10 +1170,12 @@ int CmdAssemble(int argc, char** argv) {
           PreadAll(sfd, in.data(), src_per,
                    tk.native_shard->data_start + st.rel_off +
                        (uint64_t)tk.expert * src_per);
+          const auto* impv = imx.Get(LayerOf(st.name), ProjOf(st.name) == 1 ? 1 : 0, cols);
+          const float* imp = impv ? impv->data() : im.data();
           DecodeMxfp4(in.data(), f.data(), cols * rows);
           size_t wrote = ggml_quantize_chunk((ggml_type)ot.type, f.data(), q.data(),
                                              0, (int64_t)rows, (int64_t)cols,
-                                             im.data());
+                                             imp);
           if (wrote != out_per) Die("assemble: quantize size mismatch");
           PwriteAll(outfd, q.data(), out_per, tk.dst_off);
         }

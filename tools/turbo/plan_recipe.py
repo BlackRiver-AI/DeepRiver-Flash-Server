@@ -153,7 +153,8 @@ def simulate_cache(plan, counts, cache_gib, ssd_gbps, kcost):
     }
 
 
-def build_unit_table(measure, counts, kcost):
+def build_unit_table(measure, counts, kcost, gate_up_options=None,
+                     down_options=None):
     """Per-layer/projection error table from measured layers.
 
     Stage-1 calibration measures representative layers for every candidate;
@@ -169,10 +170,12 @@ def build_unit_table(measure, counts, kcost):
         l, proj, t = key
         sums.setdefault((proj, t), []).append(float(rec["rel_rmse"]))
     type_avg = {k: sum(v) / len(v) for k, v in sums.items() if v}
+    gate_up_options = gate_up_options or GATE_UP
+    down_options = down_options or DOWN
     table = {}
     for l in range(LAYERS):
         c_layer = counts[l] if counts else [0] * EXPERTS
-        for unit, options in (("gate_up", GATE_UP), ("down", DOWN)):
+        for unit, options in (("gate_up", gate_up_options), ("down", down_options)):
             errs = {}
             for t in options:
                 if unit == "gate_up":
@@ -266,6 +269,10 @@ def main(argv=None):
     ap.add_argument("--cache-gib", type=float, default=96.0)
     ap.add_argument("--ssd-gbps", type=float, default=3.2)
     ap.add_argument("--sensitivity", default="", help="JSON layer weights from hidden-state sensitivity probe")
+    ap.add_argument("--zero-one-bit", action="store_true",
+                    help="exclude 1-bit types (IQ1_S/IQ1_M); use IQ2+ only")
+    ap.add_argument("--imatrix", default="",
+                    help="activation imatrix JSON (reported; applied by brquant)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--report", required=True)
     args = ap.parse_args(argv)
@@ -278,7 +285,38 @@ def main(argv=None):
     kdoc = json.load(open(args.kernel_cost, encoding="utf-8"))
     kcost = kdoc["types"]
 
-    table = build_unit_table(measure_doc, counts, kcost)
+    gate_up_options = [t for t in GATE_UP
+                       if not (args.zero_one_bit and t.startswith("IQ1"))]
+    down_options = [t for t in DOWN
+                    if not (args.zero_one_bit and t.startswith("IQ1"))]
+    table = build_unit_table(measure_doc, counts, kcost,
+                             gate_up_options, down_options)
+    imatrix_stats = None
+    if args.imatrix:
+        imdoc = json.load(open(args.imatrix, encoding="utf-8"))
+        def _row_stats(rows, key):
+            out = []
+            for l, row in enumerate(rows):
+                vals = [max(0.0, float(v)) for v in row]
+                mean = sum(vals) / len(vals) if vals else 0.0
+                if not vals or mean <= 0:
+                    out.append({"layer": l, "mean": 0.0, "concentration": 1.0})
+                    continue
+                # RMS/mean captures how uneven activation importance is across
+                # input columns; 1.0 is flat, >1 is peaked.
+                rms = math.sqrt(sum(v * v for v in vals) / len(vals))
+                out.append({"layer": l, "mean": mean,
+                            "concentration": rms / mean,
+                            "max_over_mean": max(vals) / mean})
+            return out
+        imatrix_stats = {
+            "schema": imdoc.get("schema", ""),
+            "layers": imdoc.get("layers", 0),
+            "dim": imdoc.get("dim", 0),
+            "ff": imdoc.get("ff", 0),
+            "gate": _row_stats(imdoc.get("gate", []), "gate"),
+            "down": _row_stats(imdoc.get("down", []), "down"),
+        }
     layer_weight = [1.0] * LAYERS
     if args.sensitivity:
         sw = json.load(open(args.sensitivity, encoding="utf-8"))
@@ -316,21 +354,30 @@ def main(argv=None):
         "cache_gib_assumed": args.cache_gib,
         "ssd_gbps_assumed": args.ssd_gbps,
         "chosen_bytes_gib": plan_bytes / GIB,
+        "zero_one_bit": bool(args.zero_one_bit),
+        "imatrix_path": args.imatrix or None,
         "signals": {
             "numerical": "activation-weighted native MXFP4 reconstruction RMSE (brquant measure)",
-            "activation": "routed-expert frequencies from native DS41_EXPERT_TRACE calibration",
+            "activation": "routed-expert frequencies from native DS41_EXPERT_TRACE calibration; optional per-column activation imatrix applied by brquant",
             "kernel_cost": "measured gfx1151 decode bandwidth per format (kernel-cost.json)",
         },
         "comparisons": [],
         "sweep": [],
         "layers": [],
     }
-    for gu, dn in [("IQ1_S", "IQ1_S"), ("IQ1_M", "IQ1_M"), ("IQ2_XXS", "IQ2_XXS"),
-                   ("IQ2_XXS", "IQ3_XXS"), ("MXFP4", "MXFP4")]:
+    if args.zero_one_bit:
+        comparisons = [("IQ2_XXS", "IQ2_XXS"), ("IQ2_XXS", "IQ2_S"),
+                       ("IQ2_XS", "IQ2_XS"), ("IQ2_XXS", "IQ3_XXS"),
+                       ("MXFP4", "MXFP4")]
+    else:
+        comparisons = [("IQ1_S", "IQ1_S"), ("IQ1_M", "IQ1_M"),
+                       ("IQ2_XXS", "IQ2_XXS"), ("IQ2_XXS", "IQ3_XXS"),
+                       ("MXFP4", "MXFP4")]
+    for gu, dn in comparisons:
         report["comparisons"].append(eval_plan(uniform_plan(gu, dn), f"uniform {gu}/{dn}"))
     report["comparisons"].append(eval_plan(plan, "chosen"))
 
-    for b in [100, 105, 110, 115, 120, 125, 130, 140, 150]:
+    for b in [100, 105, 110, 115, 120, 125, 130, 132, 135, 138, 140, 145, 150, 160]:
         try:
             pl, pb = optimize(table, kcost, b * GIB, layer_weight)
             r = eval_plan(pl, f"budget {b} GiB")
@@ -350,10 +397,14 @@ def main(argv=None):
             "activation_total": int(sum(counts[l])),
         })
 
+    if imatrix_stats is not None:
+        report["imatrix_stats"] = imatrix_stats
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump({"schema": "deepriver-turbo-plan-v1",
                    "budget_gib": args.budget_gib,
+                   "zero_one_bit": bool(args.zero_one_bit),
+                   "imatrix": args.imatrix or None,
                    "layers": plan}, f, indent=2)
     with open(args.report, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)

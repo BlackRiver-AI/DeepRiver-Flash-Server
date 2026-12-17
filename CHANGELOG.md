@@ -13,6 +13,34 @@ contributes the patch series in `patches/` and the launcher, preflight,
 benchmark and validation tooling. The checkpoint is AtomicChat's quantization
 of DeepSeek's model.
 
+## [0.4.0-dev] - 2026-12-17 (campaign IV: streaming waves, MXFP8 dense, adaptive DSpark)
+
+### Engine
+- **MXFP8 dense matrix-core path** (GGUF type 43): native MXFP8 dense weights
+  now run the shared FP16 WMMA GEMM (`ds41_dense_f16`), replacing the 16-row
+  chunked GEMV fallback for prefill. Unit-tested against the CPU decode;
+  native N=4/8 batch decode remains bit-identical to serial.
+- **Sub-expert streaming**: the expert store tracks per-task piece readiness
+  (`PartsReady`, `DemandDone`, `DemandFailed`) and the decoder overlap callback
+  launches gate+up waves as pieces 0/1 complete, then down rows as piece 2
+  lands, for small batches (<= 128 route rows).
+- **Deterministic stall-time lookahead**: cold-demand byte threshold (16 MiB,
+  no timing input) triggers next-layer router lookahead on small batches.
+- **Adaptive DSpark depth**: new `ds41_v41_logit_margin` top1-top2 margin
+  kernel, expert-cache residency fraction, and verification-cost scaling feed
+  the learned draft-width policy; greedy outputs are unchanged.
+- **Expert-cache allocation**: smaller-class experts reuse the smallest free
+  larger-class slot before growing a new chunk.
+- Tests: MXFP8 dense and logit-margin kernels, sub-expert piece readiness,
+  prefetch target isolation/cancellation accounting, larger-class slot reuse.
+
+### Turbo revisit
+- Added activation imatrix capture (`DS41_IMATRIX_DUMP`), `brquant --imatrix`
+  support, and `plan_recipe.py --zero-one-bit --imatrix`.
+- Generated zero-1-bit plan/report (no IQ1 types; 139.91 GiB experts at the
+  140 GiB budget). No checkpoint written: disk capacity is insufficient beside
+  existing checkpoints; Turbo stays experimental CLI-only.
+
 ## [0.4.0-dev] - 2026-12-17 (campaign III + Turbo candidate)
 
 ### Native finalization

@@ -18,9 +18,10 @@ v0.4 campaign, and records what changed.
 | Bounded speculative read-ahead | the two prefetch halves hold `2 x prefetch_stage_rows`; a prepare waits only for its own rows | exposed `DS41_PREFETCH_STAGE_ROWS` |
 | Isolation of speculative reads from the cache | prefetch writes its own parity half, never a live cache slot | documented |
 | Promotion without copies | a consumed prefetch row becomes the cache row in place | documented |
-| Compute as soon as weights arrive | the streamed store runs resident gate/up during reads (`gate_up_done`), then the decode kernel finishes the rows the reads filled | already present for the IQ types; the native MXFP4 path uses the same hook |
-| Overlap reads / GPU / routing | router prediction is submitted with the prepare; the next layer's prefetch runs during this layer's decode | already present |
-| Streaming-aware DSpark depth | draft length is model-set and fixed | **not implemented**; would need a stall-aware policy and its own A/B, not added speculatively |
+| Compute as soon as weights arrive | the streamed store runs resident gate/up during reads (`gate_up_done`), then the decode kernel finishes the rows the reads filled | **sub-expert streaming**: per-task piece readiness (`PartsReady`/`DemandDone`/`DemandFailed`) exposes gate/up and down separately; the overlap callback launches gate+up waves as pieces 0+1 land, then down rows as piece 2 lands, for small batches (<= 128 route rows). Bit-identical to the serial path on native N=4/8 probe checks |
+| Overlap reads / GPU / routing | router prediction during the read overlap, gated by whether the layer missed | **deterministic stall-time lookahead**: small batches predict the next layer when the layer's unguessed cold demand reaches a fixed 16 MiB byte threshold (`kLookaheadMinBytes`), matching libosmos `FWD_LOOK_MIN_BYTES`; zero timing dependence |
+| Streaming-aware DSpark depth | draft length was fixed / confidence-only | **adaptive depth**: combines the learned acceptance head, per-row top1-top2 logit margin (new `ds41_v41_logit_margin`), and target expert-cache residency (`ResidentFraction`), while scaling verification cost by cache coldness; greedy token outputs unchanged |
+| Cache allocation | first free class slot or grow own class | **mixed-class reuse**: a smaller-class expert reuses the smallest free larger-class slot before growing a new chunk, avoiding budget waste on mixed-type builds |
 | Deterministic eviction independent of I/O completion | eviction is clock/class based; slot choice does not depend on completion order, but promotion timing does | reviewed; no reproducible ordering defect found, no change |
 
 ## What was measured
@@ -36,7 +37,8 @@ end-to-end native streaming measurement exists yet.
 DS41_READ_CHUNK_KIB=1024         # read task size (256..8192)
 DS41_DEMAND_STAGE_ROWS=64        # demand stage rows (8..512)
 DS41_PREFETCH_STAGE_ROWS=96      # rows per prefetch half (8..512)
-DS41_PREFILL_BATCH=8             # native pass width until a batched kernel exists
+DS41_PREFILL_BATCH=8             # native pass width (kept for compatibility)
+DS41_IMATRIX_DUMP=/path.json     # Turbo calibration only: accumulate routed input activation columns
 ```
 
 These change staging and read granularity only; the eviction policy, cache

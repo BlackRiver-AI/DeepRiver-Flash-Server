@@ -196,3 +196,31 @@ the native dense shard was preserved for quality); (3) DSpark verification
 adds compute on top of both. Reaching 40+ tok/s requires a near-fully-resident
 expert set (~99.5%+ route hits), a dense MXFP8 GEMM, and a workload-general
 expert ranking — not merely changing quantization types.
+
+## 5. Zero-1-bit recipe and activation imatrix (campaign IV)
+
+The original Turbo candidate used IQ1_S/IQ1_M on early layers. The revisited
+pipeline keeps the same native dense backbone and all 384 experts per layer,
+but supports a **zero-1-bit** recipe restricted to IQ2_XXS/IQ2_XS/IQ2_S/
+IQ3_XXS/MXFP4, and an **activation-based importance matrix**:
+
+- `ds41` can dump per-layer column importance from calibration decode with
+  `DS41_IMATRIX_DUMP=/path/imatrix.json` (squared input activations for routed
+  gate/up and routed SwiGLU columns for down, single-token decode).
+- `brquant measure|build|assemble --imatrix imatrix.json` normalises each
+  layer's importance row to mean 1 and passes it to `ggml_quantize_chunk`, so
+  quantization error is weighted by activation importance instead of uniform.
+- `plan_recipe.py --zero-one-bit --imatrix ...` excludes IQ1 types and records
+  imatrix concentration statistics in its report.
+
+Generated from 288 calibration tokens (12 prompts, 24 tokens each) and the
+stage-1 measurements: `artifacts/v0.4-turbo/activation-imatrix.json`,
+`plan-zero1bit-140.json` and `recipe-report-zero1bit-140.json`. The chosen
+140 GiB recipe uses only IQ2_S/IQ2_XS/IQ2_XXS/IQ3_XXS/MXFP4 (139.91 GiB
+experts, predicted 99.8% hit rate in the calibration model; rel. RMSE 0.2251
+vs 0.3522 for uniform IQ2_XXS). It remains **experimental**: no full
+zero-1-bit checkpoint was written because the 140 GiB expert set plus the
+native dense shard cannot be produced safely beside the existing checkpoints
+on the 152 GiB-free volume without deleting existing models. Full Turbo
+checkpoint generation stays gated on explicit authorization to replace the
+existing Turbo directory or free disk.

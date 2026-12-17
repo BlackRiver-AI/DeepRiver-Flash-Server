@@ -58,7 +58,7 @@ layout (40 layers, 384 experts, MXFP4 experts, MXFP8 dense, BF16 embed/head).
 | --- | --- |
 | GGUF type table, row/offset math, loader acceptance | implemented |
 | MXFP4 routed-expert decode GEMV (single and grouped, streamed tables) | implemented; needs full-model validation |
-| MXFP8 dense decode GEMV (16-row chunks above the decode width) | implemented; needs full-model validation |
+| MXFP8 dense matrix-core path (type 43, wide prefill) | implemented in patch 0025; unit-tested against CPU decode, native N=4/8 batch equals serial bit-for-bit |
 | BF16 embedding/head | uses the existing BF16 paths |
 | F32 routers | `DS41_F32_ROUTERS=1` keeps them; no BF16 narrowing |
 | MXFP4 batched prefill kernel | not implemented; native prompts run through the 16-row grouped kernel (`DS41_PREFILL_BATCH=16`), correct but slow |
@@ -195,6 +195,20 @@ Reading `libosmos` `README.md`, `CHANGELOG.md`, `docs/STRIX-HALO.md`, `tools/ser
 | Previous 16-row path | 16 tokens / 1,736 ms = 9.2 tok/s equivalent; 2,355 tokens would take >148 batches with cache churn |
 
 The bounded-replay architecture (`ROCM.md`) explains the remaining ceiling: encoder layers 0-19 run over every prompt token (20 x 384 experts ~135 GiB touched cold), while decoder layers 20-39 replay only the last 140 positions. At the measured 3.2 GB/s aggregate NVMe and ~37% cached routes, a 6,117-token cold prefill therefore lands around the low hundreds of tok/s, not 500; libosmos's 162 tok/s cold T1 is in the same regime on a faster drive / larger cache.
+
+### MXFP8 dense matrix cores and sub-expert streaming (patch 0025)
+
+`Format<43>` (MXFP8, E4M3 values with E8M0 scales) joined the FP16 matrix-core
+`ds41_dense_f16` GEMM, so native prefill no longer falls back to 16-row MXFP8
+GEMV chunks. The kernel decodes scale and E4M3 lanes into the exact FP16
+weights and is checked against the CPU reference in `native_gemv_test`.
+
+The expert store now publishes per-piece readiness (`PartsReady`,
+`DemandDone`, `DemandFailed`) and the decoder overlap callback launches
+gate+up waves as pieces 0/1 land, then down rows as piece 2 lands (route
+batches up to 128 slots). Small-batch next-layer lookahead is gated by a
+deterministic 16 MiB cold-demand threshold, and DSpark depth combines learned
+confidence, logit margin and target cache residency.
 
 ### Compact IQ2_XS DSpark drafter
 

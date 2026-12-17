@@ -8,7 +8,7 @@ the native lossless checkpoint or the existing production profiles.
 | file | role |
 |---|---|
 | `brquant.cpp` | custom quantizer: `measure` (staged native-reference error search), `build` (pure requantization from native MXFP4), `assemble` (complete split from native + reuse-safe mixed bytes + brquant only where the plan changes) |
-| `plan_recipe.py` | three-signal planner: numerical sensitivity × activation-frequency cache model × measured gfx1151 kernel costs |
+| `plan_recipe.py` | three-signal planner: numerical sensitivity × activation-frequency cache model × measured gfx1151 kernel costs; `--zero-one-bit` excludes IQ1 types, `--imatrix` reports activation importance stats |
 | `trace_histogram.py` | turns a native `DS41_EXPERT_TRACE` capture into per-layer/expert counts and a `DS41_EXPERT_HISTOGRAM_V1` cache-seeding sidecar |
 | `calibration_prompts.json` | representative calibration mix (software engineering, math, tool calling, Blender, multilingual, long-context agent) |
 | `coding_tasks.json` | small executed coding-task check used by `benchmarks/turbo_eval.py` |
@@ -32,6 +32,25 @@ g++ -O3 -march=native -std=c++17 -I/tmp/opencode/ggml-src/include \
   tools/turbo/brquant.cpp /tmp/opencode/ggml-build/src/libggml-base.a \
   -pthread -lm -ldl -o /tmp/opencode/brquant
 ```
+
+## Activation imatrix
+
+```sh
+# Capture per-layer routed input column importance on calibration decode
+# (single-token steps; DS41_IMATRIX_DUMP is consumed by ds41_load_probe).
+DS41_IMATRIX_DUMP=/tmp/opencode/imatrix.json \
+  ds41_load_probe NATIVE --decode "$CALIB_IDS" --stream-experts \
+  --expert-cache-bytes 34359738368
+# Use it in measure/build/assemble (passed to ggml_quantize_chunk):
+/tmp/opencode/brquant measure --source ... --imatrix /tmp/opencode/imatrix.json ...
+/tmp/opencode/brquant build   --source ... --plan plan.json --imatrix /tmp/opencode/imatrix.json ...
+# Zero-1-bit recipe (IQ2+ only) with imatrix stats in the report:
+python3 tools/turbo/plan_recipe.py ... --zero-one-bit \
+  --imatrix /tmp/opencode/imatrix.json --budget-gib 140 --out plan.json --report report.json
+```
+
+`brquant build` and `assemble` refuse to create output when the target
+filesystem cannot hold the planned shards plus a 10% (min 8 GiB) safety margin.
 
 ## Staged search
 
