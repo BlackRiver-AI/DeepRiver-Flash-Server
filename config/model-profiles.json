@@ -194,8 +194,11 @@
       "speculative": true,
       "dspark": "compact",
       "validated": "experimental candidate rebuilt 2026-12-17: zero-1-bit 139.91 GiB plan (IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/MXFP4 only, activation imatrix, 384 experts/layer, native dense hardlinked); 320-token PPL 8.556 vs Native 7.763 / Flash 8.307; sustained decode at 92.1 GiB cache: code 23.3, reasoning 18.1, ocean 16.9, prose 14.8 tok/s vs Flash 30.8/31.8/24.1/20.4; 30-40 tok/s target not reached",
-      "notes": "Experimental BlackRiver hardware-aware candidate: native dense/router/norm/embed/head, 384 experts preserved, zero-1-bit brquant recipe with activation imatrix; external MXFP8 Engram shared; compact IQ2_XS DSpark and adaptive depth enabled. Hidden from the regular Workspace picker until promoted.",
-      "experimental": true
+      "notes": "Experimental BlackRiver hardware-aware candidate: native dense/router/norm/embed/head, 384 experts preserved, zero-1-bit brquant recipe with activation imatrix; external MXFP8 Engram shared; compact IQ2_XS DSpark and adaptive depth enabled. Visible in Workspace with an Experimental warning until promoted.",
+      "experimental": true,
+      "label": "Turbo — experimental (zero-1-bit)",
+      "summary": "Experimental zero-1-bit Turbo candidate: native lossless dense backbone, all 384 experts, activation-imatrix brquant experts and compact DSpark. Not a stable release; slower than Flash.",
+      "group": "Experimental (not a stable release)"
     }
   ]
 }
