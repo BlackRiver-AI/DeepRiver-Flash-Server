@@ -193,8 +193,8 @@
       "adapter": "none",
       "speculative": true,
       "dspark": "compact",
-      "validated": "candidate: native dense + mixed-precision experts (3 native MXFP4, 1 brquant IQ3_XXS, 116 reused GSQ-RCO); 320-token PPL 8.70 vs native 7.95; 12.5 tok/s with compact DSpark at 92 GiB cache; 40+ target not reached",
-      "notes": "Experimental BlackRiver hardware-aware candidate: native dense/router/norm/embed/head, 384 experts preserved, staged recipe; external MXFP8 Engram shared. Hidden from the regular Workspace picker until promoted.",
+      "validated": "experimental candidate rebuilt 2026-12-17: zero-1-bit 139.91 GiB plan (IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/MXFP4 only, activation imatrix, 384 experts/layer, native dense hardlinked); 320-token PPL 8.556 vs Native 7.763 / Flash 8.307; sustained decode at 92.1 GiB cache: code 23.3, reasoning 18.1, ocean 16.9, prose 14.8 tok/s vs Flash 30.8/31.8/24.1/20.4; 30-40 tok/s target not reached",
+      "notes": "Experimental BlackRiver hardware-aware candidate: native dense/router/norm/embed/head, 384 experts preserved, zero-1-bit brquant recipe with activation imatrix; external MXFP8 Engram shared; compact IQ2_XS DSpark and adaptive depth enabled. Hidden from the regular Workspace picker until promoted.",
       "experimental": true
     }
   ]

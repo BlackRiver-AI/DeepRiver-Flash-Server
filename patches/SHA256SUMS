@@ -23,3 +23,4 @@ ebfb66940985430aa033ebaa441729681b2ddd90903bdf4ce0ec24385fec5cd2  0020-native-wi
 1565d3a99b7f2df6bd13b3b10ae4d893313f6752ccf1a32b56c3bccdb1e69f48  0023-native-e2m1-branchless.patch
 d56953eb29eba7bc9b375af9b3d46fe4edfef4dedb8e7059821cebb7450992eb  0024-native-mxfp4-wide-prefill.patch
 c32b374e246d4d92c4cb299417f1ffd668ca4e207925a498cb1c2e21b6d73c29  0025-native-streaming-mxfp8-dspark.patch
+5bfdf3fc62bdc5dc9fc1e1c4d13d0928d6e70f0f4f5044870c333c6183d9c97a  0026-fast-mxfp8-gemv-and-adaptive-turbo.patch

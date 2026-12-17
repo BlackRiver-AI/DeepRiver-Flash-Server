@@ -227,7 +227,7 @@ and launches down rows as piece 2 lands, using a pinned ring of route masks
 (`kWaveMaxRows = 128`, `kWaveRing = 16`). Dropped route rows are zeroed
 explicitly. Larger prefill batches keep the resident-hit overlap and finish
 miss rows after the read phase. Small-batch lookahead uses a deterministic
-16 MiB cold-demand byte threshold (`kLookaheadMinBytes`, no timing input);
+8 MiB cold-demand byte threshold (`kLookaheadMinBytes`, no timing input);
 prefetch jobs remain target-window isolated and are cancelled/charged as
 dropped when overtaken. `acquire` reuses the smallest free slot of the same
 or a larger size class before growing a new chunk, avoiding waste on mixed

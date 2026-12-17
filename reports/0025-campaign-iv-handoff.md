@@ -19,7 +19,7 @@ Date: 2026-12-17.  Workspace 6.13.133 and the eight production-facing profiles
    0/1 land and down rows as piece 2 lands for route batches up to 128 slots
    (`kWaveMaxRows`), with dropped rows zeroed explicitly.
 3. **Deterministic stall-time lookahead** — small-batch next-layer router
-   lookahead triggers on unguessed cold demand bytes >= 16 MiB
+   lookahead triggers on unguessed cold demand bytes >= 8 MiB
    (`kLookaheadMinBytes`, matching libosmos `FWD_LOOK_MIN_BYTES`); no read
    timing enters the decision.  Large prompt batches keep unconditional
    lookahead.

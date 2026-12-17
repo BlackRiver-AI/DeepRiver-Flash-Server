@@ -83,7 +83,7 @@ The complete protocol is in `docs/BENCHMARKING.md`; the raw JSON records are in
    rows; it is never resident.
 4. Routed experts stream from NVMe through a bounded GPU-accessible cache
    (production resolved caches ~88-98 GiB depending on backbone/context) with
-   demand-first reads, sub-expert gate/up waves, deterministic 16 MiB lookahead
+   demand-first reads, sub-expert gate/up waves, deterministic 8 MiB lookahead
    and cancellable isolated prefetch.
 5. One HTTP process serves OpenAI and Anthropic APIs on loopback with one
    session, 1,048,576-token native context, optional DSpark and optional BF16
@@ -122,7 +122,7 @@ Completed and measured on 2026-12-17:
 - **Campaign IV (patch 0025, commit f3583f9 on v0.4-dev)**:
   - sub-expert streaming readiness (`PartsReady`/`DemandDone`/`DemandFailed`)
     and gate/up→down wave launches for small batches;
-  - deterministic stall-time lookahead with 16 MiB cold-demand threshold;
+  - deterministic stall-time lookahead with 8 MiB cold-demand threshold;
   - adaptive DSpark depth (learned confidence + top1-top2 logit margin +
     expert-cache residency + verification-cost scaling), greedy output
     unchanged;
@@ -142,15 +142,41 @@ Completed and measured on 2026-12-17:
   inode/sha256; link count 2→1). Rebuilt zero-1-bit checkpoint build and
   measured results are updated below when complete.
 
-## V0.4 campaign V: zero-1-bit Turbo rebuild (in progress)
+## V0.4 campaign V: zero-1-bit Turbo rebuild (measured, experimental)
 
-- Authorized deletion of the legacy Turbo checkpoint freed ~126.6 GiB; native
-  checkpoint verified intact (dense shard inode/sha256 unchanged).
-- Rebuilding `DeepSeek-V4.1-Flash-1214-Turbo` from the native checkpoint with
-  `plan-zero1bit-140.json` + `activation-imatrix.json`, preserving native
-  MXFP8/BF16 dense tensors (hardlinked) and external MXFP8 Engram, all 384
-  experts per layer. Turbo remains experimental until quality and sustained
-  speed are measured against Flash and Native.
+- Authorized deletion of the legacy Turbo checkpoint freed ~126.6 GiB after
+  preserving its manifest, recipe, evaluation results and hardlink proof in
+  `reports/legacy-turbo-20261217/`. The native dense shard stayed on the same
+  inode/device with identical sha256; link count went 2→1. No other checkpoint
+  or BlackRiver Workspace was touched.
+- Rebuilt `DeepSeek-V4.1-Flash-1214-Turbo` from the native checkpoint using
+  `plan-zero1bit-140.json` (139.91 GiB experts; IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/
+  MXFP4 only; zero IQ1) and the 288-token activation imatrix: 80 tensors
+  brquant, 37 mixed-copy, 3 native-copy; 9 shards, 120 expert tensors, all 384
+  experts/layer, dense shard hardlinked to native, external MXFP8 Engram
+  shared. Raw build: 150.23 GB expert shards; manifest records the imatrix
+  hash, source counts and zero-1-bit flag.
+- Campaign V code (patches 0026): exact bit-built E4M3 decode and nine-word
+  coalesced loads in the MXFP8 dense GEMV (unit test passes; dense GEMV
+  1.4–1.8× faster), deterministic 8 MiB lookahead threshold covering one
+  cold compressed expert, and gentler adaptive-DSpark coefficients that keep
+  learned drafting active on lower-residency Native/Turbo profiles.
+- Measured quality on 320 held-out tokens (Native reference): Native PPL
+  7.763; Flash 8.307 (dNLL +0.0678 ± 0.0388, top-1 80.3%); Turbo 8.556
+  (dNLL +0.0973 ± 0.0828, KL mean 0.210, p99 2.06, top-1 83.7%). Legacy Turbo
+  was PPL 8.703 / KL 0.256 / top-1 79.3% on the earlier reference.
+- Measured sustained decode (performance power profile, 32,768 context,
+  production maximum caches ~92 GiB, greedy, 128 tokens, median of 3):
+  Flash 30.82 code / 31.79 reasoning / 24.06 ocean / 20.43 prose / 13.93 agent
+  tok/s; Native 10.42 / 8.81 / 6.07 / 6.15 / 3.96 tok/s; Turbo 23.25 / 18.11 /
+  16.94 / 14.76 / 9.24 tok/s. Prefill 4K: Flash 809.7, Native 206.6, Turbo
+  484.3 tok/s. Coding tasks 9/13 on all three. Raw records:
+  `benchmarks/data/20261217-campaign-v-*.json`.
+- Turbo remains **experimental** and hidden from the Workspace picker: it
+  improved from the legacy 12.5 tok/s to 23.3 tok/s (code) but did not reach
+  the 30–40 tok/s development target; expert-cache misses on 139.91 GiB
+  experts with a ~92 GiB cache (65.7% resident) and resulting host wait are
+  the binding limit.
 
 ## V0.3 investigation (in progress, no accepted throughput patch yet)
 

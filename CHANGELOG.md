@@ -13,6 +13,40 @@ contributes the patch series in `patches/` and the launcher, preflight,
 benchmark and validation tooling. The checkpoint is AtomicChat's quantization
 of DeepSeek's model.
 
+## [0.4.0-dev] - 2026-12-17 (campaign V: zero-1-bit Turbo rebuilt and measured)
+
+### Zero-1-bit Turbo rebuild
+- Preserved the legacy Turbo manifest, recipe, evaluation results and native
+  dense hardlink proof in `reports/legacy-turbo-20261217/`, then deleted only
+  the authorized old `DeepSeek-V4.1-Flash-1214-Turbo` directory. Native inode
+  and sha256 unchanged; all other checkpoints and BlackRiver Workspace intact.
+- Built the new experimental Turbo from the native checkpoint with
+  `plan-zero1bit-140.json` + `activation-imatrix.json` (139.91 GiB experts,
+  zero IQ1 types, 80 brquant + 37 mixed-copy + 3 native-copy tensors, all 384
+  experts/layer, dense shard hardlinked, external MXFP8 Engram shared).
+- Quality (320 held-out tokens vs Native 7.763 PPL): Turbo PPL 8.556, dNLL
+  +0.0973 ± 0.0828, KL mean 0.210, top-1 83.7% (legacy: 8.703/0.256/79.3%);
+  Flash/High PPL 8.307, dNLL +0.0678, top-1 80.3%.
+- Sustained performance at 32K context and production ~92 GiB caches
+  (performance platform profile): Turbo code 23.3, reasoning 18.1, ocean 16.9,
+  prose 14.8, agent 9.2 tok/s; Flash 30.8/31.8/24.1/20.4/13.9; Native
+  10.4/8.8/6.1/6.2/4.0. Coding tasks 9/13 on all three. Turbo stays
+  experimental: 30–40 tok/s target not reached.
+
+### Engine (patch 0026)
+- MXFP8 dense GEMV: exact bit-built E4M3 decode and nine-word coalesced loads;
+  unit test passes, dense GEMV 1.4–1.8× faster; Native decode improves from
+  7.75 to 10.42 tok/s code, Turbo from 14.64 to 23.25 tok/s code.
+- Deterministic stall-time lookahead threshold retuned to 8 MiB so one cold
+  compressed expert triggers next-layer lookahead while remaining timing-free.
+- Adaptive DSpark depth coefficients softened (margin/residency/cost remain in
+  the policy) so learned drafting stays active on Native/Turbo; greedy output
+  unchanged by width policy.
+- Added `benchmarks/profile_bench.py`, tracked campaign V benchmark records,
+  coding-task results and quality comparison; updated README, PROJECT_STATUS,
+  ARCHITECTURE, NATIVE, STREAMING, TURBO, VALIDATION, BENCHMARKING, OPERATIONS
+  and model profiles.
+
 ## [0.4.0-dev] - 2026-12-17 (campaign IV: streaming waves, MXFP8 dense, adaptive DSpark)
 
 ### Engine

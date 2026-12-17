@@ -223,12 +223,11 @@ stage-1 measurements: `artifacts/v0.4-turbo/activation-imatrix.json`,
 `plan-zero1bit-140.json` and `recipe-report-zero1bit-140.json`. The chosen
 140 GiB recipe uses only IQ2_S/IQ2_XS/IQ2_XXS/IQ3_XXS/MXFP4 (139.91 GiB
 experts, predicted 99.8% hit rate in the calibration model; rel. RMSE 0.2251
-vs 0.3522 for uniform IQ2_XXS). It remains **experimental**: no full
-zero-1-bit checkpoint was written because the 140 GiB expert set plus the
-native dense shard cannot be produced safely beside the existing checkpoints
-on the 152 GiB-free volume without deleting existing models. Full Turbo
-checkpoint generation stays gated on explicit authorization to replace the
-existing Turbo directory or free disk.
+vs 0.3522 for uniform IQ2_XXS). The 140 GiB expert set plus the native dense
+shard could not fit safely beside the old 152 GiB-free volume without deleting
+existing models, so campaign IV stopped after the recipe/report and disk guard.
+Campaign V then received explicit authorization to delete only the legacy
+Turbo checkpoint; the rebuild is recorded in section 7 below.
 
 ## 6. Legacy candidate archive
 
@@ -242,3 +241,49 @@ verification are preserved in `reports/legacy-turbo-20261217/`:
 `hardlink-after-delete.txt`. Deleting the Turbo directory changed the native
 dense shard's link count from 2 to 1 while its inode and sha256 stayed
 identical; all other checkpoints and BlackRiver Workspace were untouched.
+
+## 7. Rebuilt zero-1-bit checkpoint (campaign V)
+
+After preserving the legacy archive in `reports/legacy-turbo-20261217/` and
+verifying the native dense hardlink (same inode/sha256, nlink 2→1) the old
+Turbo directory was deleted and rebuilt from the native checkpoint with
+`plan-zero1bit-140.json` + `activation-imatrix.json`:
+
+- **Checkpoint:** 9 shards, 150.23 GB expert shards = 139.91 GiB, total
+  149.42 GiB including the hardlinked native dense shard; external MXFP8
+  Engram shared unchanged; 120 expert tensors / 40 layers, **all 384 experts
+  per layer**, types only `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`, `MXFP4`
+  (zero IQ1). Tensor sources: 80 `brquant` (native + imatrix), 37
+  `mixed-copy`, 3 `native-copy`. `turbo-manifest.json` records the recipe,
+  imatrix SHA-256 and source counts; the calibration histogram sidecar is
+  copied beside shard 1.
+- **Quality (320 held-out tokens, Native reference):** Native PPL 7.763;
+  Flash/High 8.307 (dNLL +0.0678 ± 0.0388, KL mean 0.239, top-1 80.3%);
+  rebuilt Turbo **8.556** (dNLL +0.0973 ± 0.0828, KL mean 0.210, p99 2.06,
+  top-1 83.7%), improving on legacy Turbo 8.703 / KL 0.256 / top-1 79.3%.
+  Executed coding tasks: 9/13 for Flash, Native and Turbo.
+- **Sustained performance (performance power profile, 32,768 context, one
+  session, production caches ~92 GiB, greedy, 128 tokens, median of 3):**
+
+  | workload | Flash | Native | Turbo |
+  | --- | ---: | ---: | ---: |
+  | code | 30.82 | 10.42 | 23.25 |
+  | reasoning | 31.79 | 8.81 | 18.11 |
+  | ocean-128 | 24.06 | 6.07 | 16.94 |
+  | prose | 20.43 | 6.15 | 14.76 |
+  | 4-turn agent | 13.93 | 3.96 | 9.24 |
+  | 4K cold prefill | 809.7 | 206.6 | 484.3 |
+
+  Raw records are tracked in `benchmarks/data/20261217-campaign-v-*.json`.
+- **Campaign V engine changes (patch 0026):** exact bit-built E4M3 decode and
+  nine-word coalesced loads in the MXFP8 dense GEMV (unit test passes; dense
+  GEMV 1.4–1.8× faster; Native code decode 7.75→10.42 tok/s, Turbo
+  14.64→23.25 tok/s), deterministic lookahead threshold retuned from 16 MiB
+  to 8 MiB so one cold compressed expert triggers next-layer lookahead, and
+  gentler margin/residency/cost coefficients in adaptive DSpark so learned
+  drafting stays active on Native/Turbo. Greedy outputs are unchanged by the
+  width policy.
+- **Status:** Turbo remains **experimental** and CLI-only. It improved from
+  12.5 to 23.3 tok/s (code) but did not reach the 30–40 tok/s target; with
+  65.7% of the 139.91 GiB experts resident in a ~92 GiB production cache,
+  expert miss reads and host wait remain the binding limit.

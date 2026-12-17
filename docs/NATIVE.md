@@ -207,7 +207,7 @@ The expert store now publishes per-piece readiness (`PartsReady`,
 `DemandDone`, `DemandFailed`) and the decoder overlap callback launches
 gate+up waves as pieces 0/1 land, then down rows as piece 2 lands (route
 batches up to 128 slots). Small-batch next-layer lookahead is gated by a
-deterministic 16 MiB cold-demand threshold, and DSpark depth combines learned
+deterministic 8 MiB cold-demand threshold, and DSpark depth combines learned
 confidence, logit margin and target cache residency.
 
 ### Compact IQ2_XS DSpark drafter

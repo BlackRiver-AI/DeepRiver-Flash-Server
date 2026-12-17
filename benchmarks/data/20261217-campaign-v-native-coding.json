@@ -1,0 +1,38 @@
+{
+  "schema": "deepriver-turbo-coding-eval-v1",
+  "model": "DeepRiver-V4.1-Flash-Native",
+  "summary": {
+    "passed": 9,
+    "total": 13,
+    "tasks": 3
+  },
+  "tasks": [
+    {
+      "id": "palindrome",
+      "passed": 5,
+      "total": 5,
+      "wall_s": 11.338099701009924,
+      "completion_tokens": 41,
+      "decode_ms": 10555.810325000002,
+      "detail": "ALL_PASS\n"
+    },
+    {
+      "id": "merge-intervals",
+      "passed": 0,
+      "total": 4,
+      "wall_s": 19.212825169990538,
+      "completion_tokens": 121,
+      "decode_ms": 18680.546306999997,
+      "detail": "le \"/tmp/tmpijlj5iib.py\", line 14, in <module>\n    assert merge_intervals([[1,3],[2,6],[8,10],[15,18]]) == [[1, 6], [8, 10], [15, 18]], '[[1,3],[2,6],[8,10],[15,18]]'\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: [[1,3],[2,6],[8,10],[15,18]]\n"
+    },
+    {
+      "id": "max-subarray",
+      "passed": 4,
+      "total": 4,
+      "wall_s": 9.536137786024483,
+      "completion_tokens": 51,
+      "decode_ms": 8810.805951999999,
+      "detail": "ALL_PASS\n"
+    }
+  ]
+}

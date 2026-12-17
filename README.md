@@ -92,15 +92,16 @@ Measured on the reference machine:
 - **Compact IQ2_XS DSpark** (4.68 GB file, 4.31 GiB resident): loads and measurably speeds native decode (+23–43%), with greedy output hash-identical to no-speculation on the recorded suite.
 - **Native adapter / vision / tools / 1M context**: 122 adapter sites load and execute; vision and tool calls pass on native profiles; 1M-context needle answered with compact DSpark.
 - **Native / Native-Uncensored profiles** (legacy CLI `native`, `native-uncensored`; fixed-context Workspace/CLI profiles `native-256k`/`native-1m` with `uncensored` variants): validated on 2026-12-17; exact 262,144 and 1,048,576 context enforcement; LoRA only on Uncensored; compact DSpark on all native profiles.
-- **Streaming (patch 0025)**: sub-expert readiness (`PartsReady`/`DemandDone`/`DemandFailed`) launches gate+up waves before down finishes; deterministic 16 MiB cold-demand lookahead; cache slot reuse across size classes; prefetch cancellation/isolation tests pass. Native N=4/8 batch logits equal serial bit-for-bit.
+- **Streaming (patch 0025)**: sub-expert readiness (`PartsReady`/`DemandDone`/`DemandFailed`) launches gate+up waves before down finishes; deterministic 8 MiB cold-demand lookahead; cache slot reuse across size classes; prefetch cancellation/isolation tests pass. Native N=4/8 batch logits equal serial bit-for-bit.
 - **MXFP8 dense matrix-core path (type 43, patch 0025)**: unit-tested against CPU decode; native N=4/8 batch equals serial bit-for-bit.
 - **Adaptive DSpark depth (patch 0025)**: learned confidence + top1–top2 logit margin + expert-cache residency feed draft width; greedy outputs unchanged by width policy; kernel/unit tests pass.
-- **brquant zero-1-bit recipe**: 139.91 GiB expert plan using only IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/MXFP4, captured from 288 calibration tokens with an activation imatrix; predicted 99.8% hit fraction in the calibration model (weighted rel. RMSE 0.2251 vs 0.3522 for uniform IQ2_XXS). The new checkpoint build and its full measured quality/performance against Flash and Native are recorded below when complete.
+- **brquant zero-1-bit Turbo rebuild (2026-12-17)**: 139.91 GiB expert plan using only IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/MXFP4 (zero IQ1 types), 80 tensors requantized from the native MXFP4 checkpoint with the captured activation imatrix, 37 reused from the local mixed checkpoint and 3 copied natively; all 384 experts/layer verified, native dense shard hardlinked unchanged, external MXFP8 Engram shared. 320-token quality: PPL 8.556 vs Native 7.763 / Flash 8.307; KL mean 0.210, top-1 agreement 83.7% vs Native (better PPL, KL and top-1 than the legacy Turbo 8.703/0.256/79.3%). Executed coding tasks 9/13 (same as Flash and Native).
+- **Measured Turbo decode** with production caches (~92 GiB) at 32,768 context, performance platform profile, compact IQ2_XS DSpark with adaptive depth: code 23.3, reasoning 18.1, ocean-128 16.9, prose 14.8 tok/s; 4-turn agent 9.2 tok/s; 4K prefill 484 tok/s. Flash reached 30.8/31.8/24.1/20.4 and Native 10.4/8.8/6.1/6.2 tok/s on the same workload set.
 
 Experimental / development targets (not guaranteed):
 
 - **Turbo** remains an experimental CLI-only profile (hidden from the Workspace picker) until its rebuilt zero-1-bit checkpoint is validated for quality and sustained speed. The legacy candidate measured 12.5 tok/s with compact DSpark at 92 GiB cache and 320-token PPL 8.70 vs native 7.95; its manifest/recipe/results are preserved in `reports/legacy-turbo-20261217/`.
-- **Target** for the rebuilt zero-1-bit Turbo: 30–40 tok/s sustained with production-sized expert caches without unnecessary quality loss. This is a development target, not a claim.
+- **Development target** for Turbo was 30–40 tok/s sustained with production-sized expert caches without unnecessary quality loss. The rebuilt candidate reached **23.3 tok/s** on code (up from 12.5 tok/s on the legacy candidate) but did **not** reach the 30–40 target; Turbo stays experimental and hidden from the Workspace picker. The remaining limit is expert-cache misses on 139.91 GiB of experts with a ~92 GiB cache (65.7% resident) and the resulting host wait, not raw prefill or dense matrix-core throughput.
 - Native 1M full-length retrieval beyond the recorded 10.3K needle, sampled speculation equivalence and multi-session throughput remain unvalidated.
 
 ---
@@ -370,6 +371,48 @@ OpenCode talks to the same OpenAI-compatible endpoint as any other client; the p
 ---
 
 ## Performance
+
+### V0.4 campaign V measurements (2026-12-17)
+
+Measured in the system **performance** power profile on the reference machine,
+32,768-token context, one session, greedy decoding (temperature 0), thinking
+disabled, production `maximum` memory profile with resolved expert caches of
+91.04 GiB (Flash), 91.80 GiB (Native) and 92.13 GiB (Turbo). Raw records:
+`benchmarks/data/20261217-campaign-v-{flash,native,turbo}.json`; coding-task
+records: `benchmarks/data/20261217-campaign-v-{flash,native,turbo}-coding.json`;
+quality logits comparison: `benchmarks/data/20261217-campaign-v-quality.txt`.
+
+| Workload (median of 3, 128 tokens) | Flash | Native | Turbo (experimental) |
+| --- | ---: | ---: | ---: |
+| code-greedy tok/s | 30.82 | 10.42 | 23.25 |
+| reasoning-greedy tok/s | 31.79 | 8.81 | 18.11 |
+| ocean-128 tok/s | 24.06 | 6.07 | 16.94 |
+| prose-greedy tok/s | 20.43 | 6.15 | 14.76 |
+| 4-turn agent tok/s | 13.93 | 3.96 | 9.24 |
+| cold 4,096-token prefill tok/s | 809.7 | 206.6 | 484.3 |
+| DSpark draft acceptance (code) | 92.5% | 85.1% | 83.8% |
+| coding tasks executed | 9/13 | 9/13 | 9/13 |
+
+Teacher-forced quality on the 320-token held-out set (Native as reference):
+
+| Run | PPL | dNLL vs Native | KL mean | KL p99 | top-1 vs Native |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Native (lossless) | 7.763 | — | — | — | — |
+| Flash (mixed IQ2_XXS) | 8.307 | +0.0678 ± 0.0388 | 0.239 | 2.20 | 80.3% |
+| High (mixed + external MXFP8 Engram) | 8.307 | +0.0678 ± 0.0388 | 0.239 | 2.20 | 80.3% |
+| Turbo (zero-1-bit, activation imatrix) | 8.556 | +0.0973 ± 0.0828 | 0.210 | 2.06 | 83.7% |
+
+The legacy Turbo candidate measured PPL 8.703, KL 0.256 and 79.3% top-1
+agreement against the earlier native reference on the same token set; the
+rebuilt zero-1-bit candidate improves all three while raising measured decode
+from 12.5 to 23.3 tok/s (code) and 16.9 tok/s (ocean-128). It remains
+experimental: it does not reach the 30–40 tok/s development target and Flash
+is faster on every measured decode workload.
+
+Historical stable v0.2/v0.3 measurements below remain the published `main`
+baseline.
+
+### Decode, warm expert cache (tokens/s)
 
 All figures below are from `benchmarks/campaign.py` against a running server on the measured hardware. Decode tables report the median of six measured runs with the min–max range in parentheses.
 

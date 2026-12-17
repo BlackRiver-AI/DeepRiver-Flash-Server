@@ -1,0 +1,38 @@
+{
+  "schema": "deepriver-turbo-coding-eval-v1",
+  "model": "DeepRiver-V4.1-Flash-Turbo",
+  "summary": {
+    "passed": 9,
+    "total": 13,
+    "tasks": 3
+  },
+  "tasks": [
+    {
+      "id": "palindrome",
+      "passed": 5,
+      "total": 5,
+      "wall_s": 22.792126776999794,
+      "completion_tokens": 192,
+      "decode_ms": 22572.565780000004,
+      "detail": "ALL_PASS\n"
+    },
+    {
+      "id": "merge-intervals",
+      "passed": 0,
+      "total": 4,
+      "wall_s": 29.170504571986385,
+      "completion_tokens": 192,
+      "decode_ms": 28869.89768199999,
+      "detail": "code in one block. I can provide that. No explanation. Just code. Need define merge_intervals. Intervals may be unsorted. Merge overlapping or touching: if next start <= current end, merge. Return sorted list of disjoint intervals. Use sorted. Handle empty. Code:\nIndentationError: unexpected indent\n"
+    },
+    {
+      "id": "max-subarray",
+      "passed": 4,
+      "total": 4,
+      "wall_s": 30.555556809005793,
+      "completion_tokens": 192,
+      "decode_ms": 30256.67751999999,
+      "detail": "ALL_PASS\n"
+    }
+  ]
+}

@@ -575,7 +575,7 @@ layer of evidence exists (updated 2026-12-17 campaign III).
 | Sub-expert streaming waves / piece readiness (patch 0025) | **pass**: `expert_stream_test` covers `PartsReady`/`DemandDone`/`DemandFailed`, prefetch cancellation/isolation and mixed-class slot reuse; native N=4/8 probe equals serial |
 | Adaptive DSpark depth (patch 0025) | **pass**: `ds41_v41_logit_margin` kernel test (top1-top2, ties, single finite); `draft_sampling_test` covers learned confidence; greedy outputs unaffected by width policy |
 | Legacy Turbo candidate (preserved archive) | **archived**: 384/384 experts, 126.60 GiB experts, native dense shard hardlinked; 320-token PPL 8.70 vs native 7.95; coding eval 9/13; 12.5 tok/s with compact DSpark at 92 GiB cache; manifest/recipe/results in `reports/legacy-turbo-20261217/` |
-| Rebuilt zero-1-bit Turbo | **in progress / results in report 0026**: 139.91 GiB plan with IQ2+ types and activation imatrix, rebuilt from native without downloads; quality and performance measured against Flash/Native before promotion |
+| Rebuilt zero-1-bit Turbo | **built and measured (experimental)**: 9 shards, 139.91 GiB experts, all 384 experts/layer, zero IQ1, activation imatrix, native dense hardlinked; 320-token PPL 8.556 vs Native 7.763 / Flash 8.307, top-1 83.7% vs Native; code 23.3 / ocean 16.9 / reasoning 18.1 tok/s at 92.1 GiB cache (Flash 30.8/24.1/31.8; Native 10.4/6.1/8.8); 30–40 tok/s target not reached, stays experimental; report 0026 |
 
 The capability file `config/native-capabilities.json` has `decode: true`,
 `prefill: true`, `adapter: true` after these checks. Native profiles remain

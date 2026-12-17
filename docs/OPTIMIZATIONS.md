@@ -377,7 +377,7 @@ confidence margin and target cache residency.
   Dropped rows are zeroed explicitly. Larger prefill batches keep the resident
   hit overlap and finish miss rows after the read phase.
 - **Deterministic stall-time lookahead.** Next-layer router lookahead for small
-  batches triggers on a fixed 16 MiB unguessed cold-demand byte threshold,
+  batches triggers on a fixed 8 MiB unguessed cold-demand byte threshold,
   independent of measured timing; large prompt batches keep lookahead.
 - **Adaptive DSpark depth.** `ds41_v41_logit_margin` computes top1-top2 logit
   margin per draft row; the session combines it with learned confidence and
@@ -386,6 +386,13 @@ confidence margin and target cache residency.
 - **Cache allocation.** `Store::acquire` reuses the smallest free slot of the
   same or larger size class before growing a new chunk, so mixed-type layers
   do not waste cache budget while a larger free slot exists.
+
+**Campaign V follow-up (patch 0026).** The MXFP8 dense GEMV now builds exact
+E4M3 values by bit construction (no `ldexpf` per value) and reads each 33-byte
+lane from nine aligned 32-bit words with funnel shifts, raising dense GEMV from
+~100 to 160–200 GB/s; the deterministic lookahead threshold was retuned to
+8 MiB so one cold compressed expert triggers it. Adaptive-DSpark coefficients
+were softened so learned drafting stays active on lower-residency profiles.
 
 **Verification.** `native_gemv_test` (MXFP8 dense + logit margin),
 `draft_sampling_test`, `expert_stream_test` (sub-expert readiness, prefetch
