@@ -20,7 +20,6 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "convert"))
 from gguf_inspect import inspect  # noqa: E402
-import ds4_lossless_gguf as conv  # noqa: E402
 
 REPO = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
 
@@ -36,6 +35,9 @@ def fetch(repo: str, shard: str, start: int, length: int) -> bytes:
 
 
 def main(argv=None):
+    # Imported lazily so importing this module never requires numpy in CI.
+    import ds4_lossless_gguf as conv  # noqa: E402
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", required=True)
     ap.add_argument("--headers", default="")
