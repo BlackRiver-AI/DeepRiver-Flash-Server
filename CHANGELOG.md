@@ -50,7 +50,7 @@ validation in `docs/VALIDATION.md`.
   default 1 MiB), `DS41_DEMAND_STAGE_ROWS` and `DS41_PREFETCH_STAGE_ROWS`
   (8-512 rows) expose the bounded read stages without changing eviction.
 - **Native prefill pass width**: `DS41_PREFILL_BATCH` (8-4096) lets a native
-  profile use the grouped MXFP4 kernel for prompts; the native profile sets 8
+  profile use the grouped MXFP4 kernel for prompts; the native profile sets 16
   until a batched prefill kernel exists.
 - Docs: `docs/NATIVE.md`.
 

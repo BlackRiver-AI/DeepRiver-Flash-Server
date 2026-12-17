@@ -1,0 +1,37 @@
+From 3363c776de29f0bd2c42519fc93e4bb35c2473df Mon Sep 17 00:00:00 2001
+From: DeepRiver <dev@blackriver>
+Date: Thu, 17 Dec 2026 09:49:48 +0000
+Subject: [PATCH] feat(native): 16-row grouped MXFP4 prompt passes
+
+---
+ src/models/deepseek41flash/runtime/v41_decode.cpp | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/src/models/deepseek41flash/runtime/v41_decode.cpp b/src/models/deepseek41flash/runtime/v41_decode.cpp
+index ef625d5..28585be 100644
+--- a/src/models/deepseek41flash/runtime/v41_decode.cpp
++++ b/src/models/deepseek41flash/runtime/v41_decode.cpp
+@@ -2022,9 +2022,18 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
+                                gate_type == (int)DS41_TENSOR_IQ2_XS ||
+                                gate_type == (int)DS41_TENSOR_IQ2_S ||
+                                gate_type == (int)DS41_TENSOR_MXFP4);
++  /* Native MXFP4 experts have no batched prefill kernel yet, but the grouped
++   * kernel takes up to 16 prompt rows; let those prompts use it instead of
++   * failing the 8-row decode gate. Every other type keeps the old width. */
++  const bool native_wide =
++      n > d->decode_rows && n <= 16 &&
++      gate_type == (int)DS41_TENSOR_MXFP4 &&
++      up_type == (int)DS41_TENSOR_MXFP4 &&
++      down_type == (int)DS41_TENSOR_MXFP4;
+   const bool grouped =
+-      n > 1 && n <= d->decode_rows && expert_block_bytes(gate_type) &&
+-      expert_block_bytes(up_type) && expert_block_bytes(down_type);
++      n > 1 && (n <= d->decode_rows || native_wide) &&
++      expert_block_bytes(gate_type) && expert_block_bytes(up_type) &&
++      expert_block_bytes(down_type);
+   const bool small = n == 1 || grouped;
+   const bool f16_gate =
+       !small && gate_type == up_type && routed_f16_type(gate_type);
+-- 
+2.53.0
+

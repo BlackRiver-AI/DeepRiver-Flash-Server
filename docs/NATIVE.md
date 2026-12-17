@@ -61,7 +61,7 @@ layout (40 layers, 384 experts, MXFP4 experts, MXFP8 dense, BF16 embed/head).
 | MXFP8 dense decode GEMV (16-row chunks above the decode width) | implemented; needs full-model validation |
 | BF16 embedding/head | uses the existing BF16 paths |
 | F32 routers | `DS41_F32_ROUTERS=1` keeps them; no BF16 narrowing |
-| MXFP4 batched prefill kernel | not implemented; native prompts run through the grouped 8-row kernel (`DS41_PREFILL_BATCH=8`), correct but slow |
+| MXFP4 batched prefill kernel | not implemented; native prompts run through the 16-row grouped kernel (`DS41_PREFILL_BATCH=16`), correct but slow |
 | Native adapter equivalence | **not validated**; `native-uncensored` stays unavailable |
 
 Because the batched MXFP4 prefill kernel is missing, a native profile caps the

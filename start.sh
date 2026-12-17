@@ -291,7 +291,7 @@ if [[ -n "$PROFILE_ID" ]]; then
     export DS41_F32_ROUTERS=1
     # The grouped MXFP4 expert kernel takes up to 8 prompt rows per pass; the
     # native profile caps the pass width until the batched prefill kernel lands.
-    : "${DS41_PREFILL_BATCH:=8}"
+    : "${DS41_PREFILL_BATCH:=16}"
     export DS41_PREFILL_BATCH
   elif [[ "$p_backbone" != mixed ]]; then
     echo "start.sh: profile '$PROFILE_ID' has an unknown backbone '$p_backbone'" >&2
