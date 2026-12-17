@@ -97,6 +97,8 @@ The complete protocol is in `docs/BENCHMARKING.md`; the raw JSON records are in
   loaded and answered correctly with the external 202.76 GB MXFP8 Engram.
   Maximum cache (97.49 GiB): 83.5% route hits, 722.83 MiB read/token, 3.89 tok/s
   decode, 0 ms cache-restored prefill. Cold 32 GiB: 32.4% hits, 1.5 tok/s.
+  Native DSpark measured slower (3.32 vs 3.89 tok/s): smaller cache plus
+  MXFP4 verification cost. Native best config: `config/deepriver.native-perf.env`.
 - **Remaining blocker**: no batched MXFP4 prefill kernel (native prompts use
   16-row grouped passes) and the MXFP4 GEMV is ~3x slower than the IQ2 paths.
   Native-uncensored is still gated on adapter equivalence; 1M native is

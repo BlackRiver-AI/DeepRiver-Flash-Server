@@ -118,3 +118,18 @@ the MXFP4 GEMV and by streaming 723 MiB/token through a 36% resident expert set,
 and native prefill by the 16-row grouped passes. A batched MXFP4 prefill kernel
 and a faster MXFP4 GEMV are the next performance work, not a correctness
 prerequisite.
+
+### Native DSpark: negative result (2026-12-17)
+
+With the same 32K native profile and a maximum cache:
+
+| | decode tok/s | cache | read/token | host wait |
+|---|---:|---:|---:|---:|
+| DSpark off | **3.89** | 97.49 GiB | 722.83 MiB | 294 ms |
+| DSpark on | 3.32 | 87.77 GiB | 625.47 MiB | 218 ms |
+
+Speculation lowers storage traffic but the 7.87 GiB drafter removes cache
+residency and each five-row verification runs on the slower MXFP4 GEMV, so it
+loses. Native DSpark stays off in `config/deepriver.native-perf.env` until a
+faster MXFP4 GEMV and the batched prefill kernel exist. This does **not** affect
+the mixed checkpoint, where DSpark remains a measured large win.

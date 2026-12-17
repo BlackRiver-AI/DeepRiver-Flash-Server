@@ -62,7 +62,9 @@ validation in `docs/VALIDATION.md`.
   prefill is slow; the native profiles are available for validation but not
   advertised as production-speed. Measured with a 97.49 GiB cache: 83.5% route
   hits, 722.83 MiB read/token, 3.89 tok/s decode; a 32 GiB cold run gave 32.4%
-  hits and 1.5 tok/s.
+  hits and 1.5 tok/s. Native DSpark is a measured regression at this cache
+  size (3.32 vs 3.89 tok/s), so the native performance config keeps it off
+  until the MXFP4 compute kernels improve.
 - Native adapter equivalence, full-model native correctness and native
   performance are unmeasured.
 
