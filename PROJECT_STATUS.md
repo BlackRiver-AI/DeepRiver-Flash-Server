@@ -10,16 +10,22 @@ items say so. Nothing here is a promise.
 ## Versions and commits
 
 - **Current stable:** v0.3.2 (`v0.3.2`, branch `main`), 2026-12-15.
-- **Development:** `v0.4-dev`, native-precision campaign (unreleased; see
-  `docs/NATIVE.md` and the changelog). Native profiles are present but
-  unavailable until the batched MXFP4 prefill kernel lands.
-- **Previous releases:** v0.2.0 (`v0.2.0`) and v0.1.0 (`v0.1.0`), both rollback targets.
-- **Development branch:** `v0.2-optimization` (equal to `main` at release).
-- **Latest development commit:** run `git log -1`; v0.3.0 is `0985f20`.
+- **Development:** `v0.4-dev` (public branch, unpublished release), native
+  precision + advanced streaming + MXFP8 matrix cores + experimental zero-1-bit
+  Turbo rebuild. See `docs/NATIVE.md`, `docs/STREAMING.md`, `docs/TURBO.md`,
+  `reports/0025-campaign-iv-handoff.md` and the changelog.
+- **Previous releases:** v0.2.0 (`v0.2.0`) and v0.1.0 (`v0.1.0`), both rollback targets; `main` remains v0.3.2.
+- **Development branch:** `v0.4-dev` (kept public for independent review); feature branches remain as archived history.
+- **Latest development commit:** run `git log -1`.
 - **Engine:** upstream Gufo 0.42.0, commit
-  `adb90a3618869d27ec94d10908324d899527f7b2`, plus patches 0001-0016.
+  `adb90a3618869d27ec94d10908324d899527f7b2`, plus patches 0001-0025.
   `bin/gufo --version` reports `gufo version 0.42.0-deepriver
   (adb90a3618869d27ec94d10908324d899527f7b2)`.
+- **Model profiles:** eight Workspace-visible profiles (`flash`,
+  `flash-uncensored`, `high`, `high-uncensored`, `native-256k`, `native-1m`,
+  `native-uncensored-256k`, `native-uncensored-1m`), legacy CLI profiles
+  `native`/`native-uncensored`, and experimental CLI-only `turbo`. The
+  installed Workspace 6.13.133 is not modified by v0.4 development.
 - **Served model names:** the selected profile plus
   `blackriver-deepriver-flash-1214` as an alias.
 
@@ -67,56 +73,84 @@ The complete protocol is in `docs/BENCHMARKING.md`; the raw JSON records are in
 
 ## Architecture in five lines
 
-1. Upstream Gufo 0.42.0 at a pinned commit, patched by a six-patch series; the
-   inference kernels are not reimplemented here.
+1. Upstream Gufo 0.42.0 at a pinned commit, patched by the 0001-0025 series;
+   the inference engine is not reimplemented here, while the custom brquant
+   quantizer and streaming/adaptive-DSpark policy edits live in `patches/` and
+   `tools/turbo/`.
 2. DeepSeek V4.1 Flash 1214: 40 layers, 384 routed experts per layer, all 384
    preserved, 6 routed plus 1 shared per token.
 3. The 103.00 GiB IQ4_NL Engram table lives on the SSD and is read by 4-gram
    rows; it is never resident.
-4. Routed experts stream from NVMe through a GPU-accessible cache of
-   95,907,853,231 B (89.3 GiB) under the measured configuration.
+4. Routed experts stream from NVMe through a bounded GPU-accessible cache
+   (production resolved caches ~88-98 GiB depending on backbone/context) with
+   demand-first reads, sub-expert gate/up waves, deterministic 16 MiB lookahead
+   and cancellable isolated prefetch.
 5. One HTTP process serves OpenAI and Anthropic APIs on loopback with one
    session, 1,048,576-token native context, optional DSpark and optional BF16
    vision.
 
-## V0.4 native-precision campaign (in progress)
+## V0.4 native-precision campaign
 
-- **Lossless native backbone**: the libosmos v0.31.0 converter (MIT, vendored)
-  writes a 9-shard GGUF with MXFP4 routed experts, MXFP8 dense, BF16
-  embed/head; the existing MXFP8 Engram is reused. A sample of the converted
-  backbone is byte-identical to the publisher's safetensors.
-- **Native decode kernels**: MXFP4 expert GEMV (single, grouped, streamed
-  tables) and MXFP8 dense GEMV. Synthetic tests: single vs grouped bit-exact
-  for MXFP4 at widths 1-8; MXFP4/MXFP8 GEMV match an independent CPU decode.
-- **Profiles**: `native` and `native-uncensored` exist but are unavailable
-  until the backbone, manifest, Engram and capabilities are present. The
-  launcher and Workspace report the exact missing piece.
-- **Streaming**: read-task size and stage rows are tunable; demand-first,
-  split reads, bounded prefetch and prefetch isolation were already present.
-- **Native full-model validation (2026-12-17)**: the 278.46 GiB backbone
-  loaded and answered correctly with the external 202.76 GB MXFP8 Engram.
-  Maximum cache (97.49 GiB): 83.5% route hits, 722.83 MiB read/token, 3.89 tok/s
-  decode, 0 ms cache-restored prefill. Cold 32 GiB: 32.4% hits, 1.5 tok/s.
-  Native DSpark measured slower (3.32 vs 3.89 tok/s): smaller cache plus
-  MXFP4 verification cost. Native best config: `config/deepriver.native-perf.env`.
-- **Kernel pass**: branchless E2M1 lifted MXFP4 GEMV 4.9x (gate 266 GB/s) and
-  native 16-token prefill 2.65x. Longer warm decode reached 4.19 tok/s at
-  87.7% hits and 557 MiB/token; 12 tok/s would need <=273 MiB/token, so storage
-  traffic, not the kernels, is now the binding limit.
-- **Campaign III native finalization**: wide MXFP4 prefill (patch 0024) raised
-  cold prefill to 91.4 tok/s on 2,355 tokens and 128.7 tok/s on a 10,348-token
-  1M-context needle; compact 4.68 GB IQ2_XS DSpark drafter validated with
-  hash-identical greedy output (+23-43% vs no DSpark); native adapter (all 122
-  sites), vision, 1M context and Workspace profile switching validated. The
-  libosmos 12 tok/s headline is an 8x256 resumed DSpark session, and its
-  528.9 tok/s "prefill" is incremental warm prefill (cold T1 162.3 tok/s).
-- **Turbo candidate**: `DeepRiver-V4.1-Flash-Turbo` profile assembled from the
-  native dense shard + mixed-precision experts (all 384 experts, 126.60 GiB):
-  116 reused GSQ-RCO tensors, native MXFP4 layer 39, brquant IQ3_XXS layer 38
-  down. 320-token PPL 8.70 vs native 7.95 / mixed 8.31; coding eval 9/13 same
-  as native; 12.5 tok/s with compact DSpark at 92 GiB cache. The 40+ tok/s
-  target was not reached; cache misses/ranking and native MXFP8 dense compute
-  are the measured limits (`docs/TURBO.md`).
+Completed and measured on 2026-12-17:
+
+- **Lossless native backbone**: 9-shard GGUF, 298,996,916,224 B, 1,042 tensors
+  (MXFP4 routed experts 268.95 GiB, MXFP8 dense, BF16 embedding/head, F32
+  routers), converted bit-for-bit from the publisher's safetensors with the
+  vendored libosmos converter; external MXFP8 Engram (202,758,032,592 B)
+  reused unchanged. A sample of converted tensors is byte-identical to the
+  original safetensors.
+- **Native kernels**: MXFP4 routed decode GEMV (single/grouped/streamed
+  tables), branchless E2M1, wide MXFP4 prefill (`Format<39>`, patch 0024),
+  MXFP8 dense decode GEMV and MXFP8 dense matrix-core path (type 43, patch
+  0025), MXFP8 indexer. Native N=4/8 batch logits equal serial bit-for-bit.
+- **Native full-model validation**: loads and answers correctly with external
+  MXFP8 Engram; maximum cache 97.49 GiB: 83.5% route hits, 722.83 MiB
+  read/token, 3.89 tok/s decode (longer warm decode 4.19 tok/s at 87.7% hits,
+  557 MiB/token); cold 32 GiB cache: 32.4% hits, 1.5 tok/s. Native decode is
+  storage-bound. Wide prefill: **91.4 tok/s** on 2,355 tokens with 64 GiB
+  cache; **128.7 tok/s** on a 10,348-token 1M-context needle.
+- **Compact IQ2_XS DSpark** (4,680,438,752 B, 4.31 GiB resident): validated
+  with hash-identical greedy output and +23-43% vs native decode without
+  DSpark. Native DSpark drafter (8.5 GB) measured slower on native MXFP4
+  verification at the tested cache sizes.
+- **Native adapters/profiles**: 122 LoRA sites load and execute (greedy equals
+  serial on six prompts); native profiles `native`, `native-uncensored` (CLI)
+  and fixed-context Workspace/CLI profiles `native-256k`, `native-1m` plus
+  Uncensored variants are available; exact 262,144/1,048,576 context enforced;
+  LoRA only on Uncensored. Vision, tools and Anthropic endpoint verified on a
+  live profile.
+- **Campaign IV (patch 0025, commit f3583f9 on v0.4-dev)**:
+  - sub-expert streaming readiness (`PartsReady`/`DemandDone`/`DemandFailed`)
+    and gate/up→down wave launches for small batches;
+  - deterministic stall-time lookahead with 16 MiB cold-demand threshold;
+  - adaptive DSpark depth (learned confidence + top1-top2 logit margin +
+    expert-cache residency + verification-cost scaling), greedy output
+    unchanged;
+  - cache slot reuse across mixed size classes before growing a chunk;
+  - MXFP8 dense matrix-core type 43 (CPU-reference unit test);
+  - tests: MXFP8 dense, logit margin, sub-expert readiness, prefetch
+    cancellation/isolation, cache reuse;
+  - probe validation on Flash/High/Native backbones (48-token agent prompt,
+    8 greedy tokens, 32 GiB cache): median step 193.3 / 182.9 / 530.2 ms.
+- **Turbo revisit**: activation imatrix capture (`DS41_IMATRIX_DUMP`),
+  `brquant --imatrix`, `plan_recipe.py --zero-one-bit`; zero-1-bit 139.91 GiB
+  plan uses only IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/MXFP4, predicted weighted RMSE
+  0.2251 vs 0.3522 uniform IQ2_XXS; `brquant build/assemble` disk guard rejects
+  plans without headroom. Legacy experimental Turbo manifest/recipe/eval
+  preserved in `reports/legacy-turbo-20261217/` after authorized deletion of
+  its checkpoint; its dense shard hardlink was verified unaffected (same
+  inode/sha256; link count 2→1). Rebuilt zero-1-bit checkpoint build and
+  measured results are updated below when complete.
+
+## V0.4 campaign V: zero-1-bit Turbo rebuild (in progress)
+
+- Authorized deletion of the legacy Turbo checkpoint freed ~126.6 GiB; native
+  checkpoint verified intact (dense shard inode/sha256 unchanged).
+- Rebuilding `DeepSeek-V4.1-Flash-1214-Turbo` from the native checkpoint with
+  `plan-zero1bit-140.json` + `activation-imatrix.json`, preserving native
+  MXFP8/BF16 dense tensors (hardlinked) and external MXFP8 Engram, all 384
+  experts per layer. Turbo remains experimental until quality and sustained
+  speed are measured against Flash and Native.
 
 ## V0.3 investigation (in progress, no accepted throughput patch yet)
 

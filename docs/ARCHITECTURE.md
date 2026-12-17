@@ -3,7 +3,7 @@
 BlackRiver DeepRiver Flash Server is a product layer around a patched Gufo
 engine. The engine is upstream Gufo 0.42.0 at commit
 `adb90a3618869d27ec94d10908324d899527f7b2` (MIT), modified by
-`patches/0001`–`0006`. DeepRiver wrote none of the HIP kernels, the decoder,
+`patches/0001`–`0025`. DeepRiver wrote none of the HIP kernels, the decoder,
 the MoE path, the attention path, the Engram kernels, the vision tower or the
 DSpark algorithm; those are upstream. See
 [THIRD_PARTY.md](THIRD_PARTY.md) and the attribution section of
@@ -12,7 +12,10 @@ DSpark algorithm; those are upstream. See
 The parts DeepRiver does own are the shard-layout discovery (patch 0001), the
 grouped BF16 drafter projection (0002), the wide-prefill retention and prewarm
 (0003), the BF16 Markov quantiser (0004), Engram I/O instrumentation (0005),
-lazy vision upload (0006), and everything outside `build/src/`: `start.sh`,
+lazy vision upload (0006), the v0.4 series (0007–0025: LoRA runtime, external
+MXFP8 Engram, native MXFP4/MXFP8 decode and wide prefill, MXFP8 indexer/dense
+matrix cores, branchless E2M1, sub-expert streaming waves, deterministic
+lookahead, adaptive DSpark), and everything outside `build/src/`: `start.sh`,
 `stop.sh`, `tools/`, `bench/`, `benchmarks/`.
 
 ---
@@ -117,7 +120,9 @@ differs (`ChatStream::emit_text_delta`, `gufo_chat_stream_tool_delta`,
 | `runtime/shard_layout.cpp` | **DeepRiver**: content-based Engram shard discovery | `deepriver::DiscoverLayout`, `ScanShard` |
 | `runtime/model_data.cpp` | GGUF open, metadata validation, weight binding, Engram table open, DSpark load | `ds41_engine_open`, `engram_open`, `weights_bind`, `config_validate_model` |
 | `runtime/v41_session.cpp` | per-session position, snapshots, restoration | session snapshot API |
-| `kernels/rocm/*.hip.cpp` | gfx1151 kernels: GEMV, MMQ, attention, MoE, Engram, vision | `ds41_v41_matmul_bf16`, `ds41_v41_matmul_bf16_batch`, `ds41_v41_quantize_markov_q4` |
+| `kernels/rocm/*.hip.cpp` | gfx1151 kernels: GEMV, MMQ, attention, MoE, Engram, vision, native MXFP4/MXFP8 and FP16 matrix-core dense/routed paths | `ds41_v41_matmul_bf16`, `ds41_v41_matmul_bf16_batch`, `ds41_v41_dense_f16` (types 13/43 etc.), `ds41_v41_routed_f16` (type 39), `ds41_v41_logit_margin` |
+| `runtime/hip/expert_stream/store.{hpp,cpp}` | streamed expert store: demand/prefetch stages, sub-expert readiness, cache classes | `Prepare`, `Prefetch`, `Predict`, `PartsReady`, `DemandDone`, `ResidentFraction` |
+| `tools/turbo/brquant.cpp`, `plan_recipe.py` | custom Turbo quantizer, activation imatrix weighting, zero-1-bit recipe planner, disk guard | `measure`, `build`, `assemble`, `--imatrix`, `--zero-one-bit` |
 | `vision/encoder.hip` | `deepseek41v` BF16 tower and 3x3 aligner | `vision::Encoder::Upload`, `vision::Expand` |
 | `tools/memory_budget.py` | memory planner used by preflight and by the launcher's report | `model_accounting`, `PROFILES`, `kv_bytes_per_token` |
 
@@ -211,6 +216,62 @@ and that it routes at least `max(4, tokens/32)` times; batches of at least
 `Release(bytes)` gives memory back to the host (used when the RAM prompt cache
 or a wide acquire needs room) and `Restore()` lets the cache grow back.
 `FloorBytes()` is the free-memory floor the cache respects.
+
+**Sub-expert streaming (patch 0025).** Every read task carries its
+`(expert, piece)` identity. Completion atomics mark each piece ready and
+decrement a phase counter, exposed through `Store::PartsReady(layer, expert,
+mask)`, `DemandDone()` and `DemandFailed()`. The decoder overlap callback polls
+inside the demand phase: for route batches up to 128 slots it launches the
+resident rows immediately, launches gate+up wave kernels as pieces 0/1 land,
+and launches down rows as piece 2 lands, using a pinned ring of route masks
+(`kWaveMaxRows = 128`, `kWaveRing = 16`). Dropped route rows are zeroed
+explicitly. Larger prefill batches keep the resident-hit overlap and finish
+miss rows after the read phase. Small-batch lookahead uses a deterministic
+16 MiB cold-demand byte threshold (`kLookaheadMinBytes`, no timing input);
+prefetch jobs remain target-window isolated and are cancelled/charged as
+dropped when overtaken. `acquire` reuses the smallest free slot of the same
+or a larger size class before growing a new chunk, avoiding waste on mixed
+type builds.
+
+---
+
+## 5b. Native backbone, MXFP8 matrix cores and profiles (v0.4)
+
+The v0.4 native checkpoint is a 9-shard GGUF (298,996,916,224 B) with MXFP4
+routed experts, MXFP8 dense weights, BF16 embedding/head and F32 routers,
+converted bit-for-bit from the official safetensors with the vendored
+libosmos `ds4_lossless_gguf.py` (`scripts/convert-native.sh`). The external
+MXFP8 Engram table is shared with the mixed backbone and never modified.
+`DS41_F32_ROUTERS=1` keeps the checkpoint's F32 routers; `DS41_NATIVE_BACKBONE`
+selects the native path where required.
+
+Kernel paths in patches 0017–0025:
+
+* MXFP4 routed-expert decode GEMV (single, grouped, streamed tables) and
+  branchless E2M1; MXFP4 batched prefill (`Format<39>`) on the FP16
+  matrix-core `routed_f16` kernel.
+* MXFP8 dense decode GEMV and the type-43 MXFP8 dense matrix-core path in
+  `ds41_dense_f16` (E4M3 values + E8M0 scales decoded into exact FP16 WMMA
+  weights); MXFP8 indexer path (patch 0022).
+* Native-wide prefill batches (2,048 rows) and the shared `dense_f16` pair
+  projection.
+
+`config/model-profiles.json` exposes the mixed profiles (`flash`,
+`flash-uncensored`, `high`, `high-uncensored`) and the fixed-context native
+profiles (`native-256k`, `native-1m`, and their `-uncensored` variants); the
+legacy CLI profiles `native`/`native-uncensored` keep arbitrary context and
+the experimental CLI-only `turbo` profile is hidden from the Workspace picker.
+`start.sh` resolves profile backbone, Engram table, adapter, fixed context and
+compact IQ2_XS DSpark declaratively and never modifies the checkpoint.
+
+Turbo quantization is a separate offline pipeline in `tools/turbo/`:
+`brquant` decodes native MXFP4 experts through ggml reference decoders and
+requantizes with ggml quantizers using an optional activation imatrix;
+`plan_recipe.py` combines reconstruction error, activation frequencies,
+hidden-state sensitivity and kernel bandwidths into a per-layer
+`(gate_up, down)` recipe. The zero-1-bit recipe restricts types to IQ2+ and
+`brquant assemble` refuses to start without filesystem headroom. Turbo weights
+are not stored in this repository.
 
 ---
 
@@ -327,7 +388,16 @@ Details that matter:
   speculation disabled. Sampled output is not claimed to be distributionally
   equivalent; see [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
-Measured greedy acceptance: code 89–96%, reasoning 79–87%, prose 44–61%.
+Patch 0025 adds adaptive draft depth: `ds41_v41_logit_margin` computes each
+draft row's top1–top2 finite logit gap, the drafter returns it with the learned
+acceptance head output, and the session's width policy multiplies confidence by
+a margin factor and by target expert-cache residency
+(`ds41_expert_store_resident_fraction`), while scaling verification cost by
+cache coldness. The width policy still never changes greedy emitted tokens.
+
+Measured greedy acceptance (v0.2/v0.3 mixed profiles): code 89–96%, reasoning
+79–87%, prose 44–61%. Native compact-DSpark acceptance and the rebuilt Turbo
+candidate results are recorded in [PROJECT_STATUS](../PROJECT_STATUS.md) and benchmark data.
 
 ---
 

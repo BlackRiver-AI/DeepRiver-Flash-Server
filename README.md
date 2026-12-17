@@ -9,9 +9,9 @@ A local, OpenAI-compatible inference server that runs the complete DeepSeek V4.1
 [![ROCm 7.15](https://img.shields.io/badge/ROCm-7.15-ED1C24)](https://rocm.docs.amd.com/)
 [![gfx1151](https://img.shields.io/badge/GPU-gfx1151-1F6FEB)](#hardware-measured)
 [![Model](https://img.shields.io/badge/model-DeepSeek%20V4.1%20Flash%201214-4B32C3)](#model-configuration)
-[![Version](https://img.shields.io/badge/version-v0.3.0-success)](#status)
+[![Version](https://img.shields.io/badge/version-v0.4.0--dev-blue)](#status)
 
-DeepRiver is not a new inference engine. It is the upstream Gufo engine at a pinned commit, a six-patch series that makes that engine load and serve this exact checkpoint correctly, and the operational tooling needed to run it reproducibly on one machine. The HIP kernels, the model architecture, the DSpark drafter algorithm, the vision tower and the model weights are upstream and third-party work; the patch series, the launcher, the preflight/budget/bench tooling and the validation and benchmark campaigns are BlackRiver's.
+DeepRiver is not a new inference engine. It is the upstream Gufo engine at a pinned commit, a 25-patch series that makes that engine load and serve this exact checkpoint (and its lossless native backbone) correctly, a custom quantization and streaming toolchain, and the operational tooling needed to run it reproducibly on one machine. The HIP kernels, the model architecture, the DSpark drafter algorithm, the vision tower and the model weights are upstream and third-party work; the patch series, the launcher, the preflight/budget/bench tooling and the validation and benchmark campaigns are BlackRiver's.
 
 ---
 
@@ -65,23 +65,43 @@ Estimated allocation for the measured configuration (1,048,576-token context, on
 
 ## Status
 
-Validated means a recorded run with captured evidence in this repository; it does not mean "should work".
+Validated means a recorded run with captured evidence in this repository; it does not mean "should work". Stable release results are kept for v0.3.2 (`main`); development results are from `v0.4-dev`.
+
+### Stable v0.3.2 (main)
 
 | Capability | Status | Evidence / limit |
 | --- | --- | --- |
-| Full-stack load | validated | `load_completed` at 91,687 ms and 101,981 ms in separate runs |
+| Full-stack load (mixed Flash checkpoint) | validated | `load_completed` at 91,687 ms and 101,981 ms in separate runs |
 | Autoregressive decode | validated | 18.58–19.07 tok/s warm medians (V0.1), 19.42–19.75 tok/s (V0.2, no DSpark) |
 | Fresh prefill | validated | 863.7–950.7 tok/s at 8K/16K/32K prompt lengths |
 | DSpark speculative decode | validated | acceptance 89–96% code, 79–87% reasoning, 44–61% prose |
 | Greedy equality with DSpark | validated | byte-identical text with speculation on and off, `benchmarks/evidence/correctness/dspark-greedy.json` vs `nodspark-greedy.json` |
 | Prompt cache | validated | 4,132 of 4,132 tokens restored from RAM, 0 prefilled, 0.6 ms restore |
-| Vision | partial | verified with a synthetic 64×64 image only |
-| Native tool calling | partial | the DSML parser and OpenAI `tool_calls` mapping exist and a single-call workload is wired in `bench/bench.sh`; no record in the campaign data |
+| Vision | validated | synthetic image smoke plus live profile checks |
+| Native tool calling | validated | OpenAI tool calls exercised by `benchmarks/verify_features.py` |
 | 32K context | validated | 32,596-token prefill served and measured |
-| 1M context | allocated only | `--context 1048576` is accepted and the KV is sized for it; retrieval quality beyond 32K tokens is **not validated** |
+| 1M context | allocated only | `--context 1048576` is accepted and the KV is sized for it; retrieval quality beyond 32K tokens is **not** fully validated |
 | Sampled decoding under speculation | not proven | at temperature 0.8 with seed 42 the RNG streams differ from non-speculative decoding; distributional equivalence is **not** established |
 
-Two further limits apply to every number in this document: one machine, one configuration, and `--sessions 1` (no batching). Decode throughput depends strongly on expert-cache residency; see [Performance](#performance).
+### Development v0.4-dev (unreleased)
+
+Measured on the reference machine:
+
+- **Native lossless backbone** (9 shards, 298,996,916,224 B; 40 layers, 384 experts/layer): MXFP4 routed experts, MXFP8 dense, BF16 embedding/head, F32 routers, external shared MXFP8 Engram. Loads and answers; wide MXFP4 prefill measured **91.4 tok/s** on a 2,355-token prompt (64 GiB cache) and **128.7 tok/s** on a 10,348-token 1M-context needle.
+- **Native decode** at production maximum cache (97.49 GiB): 83.5% route hits, 722.83 MiB read/token, **3.89 tok/s** decode; longer warm decode reached 4.19 tok/s at 87.7% hits. Native decode is storage-bound on 268.95 GiB of MXFP4 routed experts.
+- **Compact IQ2_XS DSpark** (4.68 GB file, 4.31 GiB resident): loads and measurably speeds native decode (+23–43%), with greedy output hash-identical to no-speculation on the recorded suite.
+- **Native adapter / vision / tools / 1M context**: 122 adapter sites load and execute; vision and tool calls pass on native profiles; 1M-context needle answered with compact DSpark.
+- **Native / Native-Uncensored profiles** (legacy CLI `native`, `native-uncensored`; fixed-context Workspace/CLI profiles `native-256k`/`native-1m` with `uncensored` variants): validated on 2026-12-17; exact 262,144 and 1,048,576 context enforcement; LoRA only on Uncensored; compact DSpark on all native profiles.
+- **Streaming (patch 0025)**: sub-expert readiness (`PartsReady`/`DemandDone`/`DemandFailed`) launches gate+up waves before down finishes; deterministic 16 MiB cold-demand lookahead; cache slot reuse across size classes; prefetch cancellation/isolation tests pass. Native N=4/8 batch logits equal serial bit-for-bit.
+- **MXFP8 dense matrix-core path (type 43, patch 0025)**: unit-tested against CPU decode; native N=4/8 batch equals serial bit-for-bit.
+- **Adaptive DSpark depth (patch 0025)**: learned confidence + top1–top2 logit margin + expert-cache residency feed draft width; greedy outputs unchanged by width policy; kernel/unit tests pass.
+- **brquant zero-1-bit recipe**: 139.91 GiB expert plan using only IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/MXFP4, captured from 288 calibration tokens with an activation imatrix; predicted 99.8% hit fraction in the calibration model (weighted rel. RMSE 0.2251 vs 0.3522 for uniform IQ2_XXS). The new checkpoint build and its full measured quality/performance against Flash and Native are recorded below when complete.
+
+Experimental / development targets (not guaranteed):
+
+- **Turbo** remains an experimental CLI-only profile (hidden from the Workspace picker) until its rebuilt zero-1-bit checkpoint is validated for quality and sustained speed. The legacy candidate measured 12.5 tok/s with compact DSpark at 92 GiB cache and 320-token PPL 8.70 vs native 7.95; its manifest/recipe/results are preserved in `reports/legacy-turbo-20261217/`.
+- **Target** for the rebuilt zero-1-bit Turbo: 30–40 tok/s sustained with production-sized expert caches without unnecessary quality loss. This is a development target, not a claim.
+- Native 1M full-length retrieval beyond the recorded 10.3K needle, sampled speculation equivalence and multi-session throughput remain unvalidated.
 
 ---
 
@@ -118,6 +138,10 @@ Every benchmark in this README was taken on this machine with the full 1M contex
 | Layers / embedding | 40 / 5120 |
 | Routed experts | 384 per layer; 6 routed + 1 shared per token |
 | Expert FFN | 2304 |
+| Native backbone (v0.4) | 9 shards, 298,996,916,224 B; MXFP4 routed experts (268.95 GiB), MXFP8 dense, BF16 embed/head, F32 routers |
+| Engram tables (v0.4) | external MXFP8 table, 202,758,032,592 B (`[256, 768022850]`); shared with the mixed backbone; embedded IQ4_NL table remains the Flash default |
+| Drafters | native DSpark 8,506,279,680 B; compact IQ2_XS DSpark 4,680,438,752 B (4.31 GiB resident) |
+| Model profiles (v0.4) | Flash / High (8 Workspace-visible profiles including fixed 256K/1M Native and Uncensored); legacy CLI `native`, `native-uncensored`; experimental CLI `turbo` |
 | Attention | 64 heads, 1 KV head, head dim 512 |
 | Hyper-connections | 4, 20 Sinkhorn iterations |
 | Context / vocabulary | 1,048,576 tokens native (YaRN ×16 over 65,536) / 129,280 |
@@ -574,6 +598,74 @@ scripts/build-watch.sh                 # guarded: 2 jobs, nice 19 / ionice idle
 
 The build must end with `gufo version 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)`, a `bin/gufo` with gfx1151 code objects and no unresolved shared libraries.
 
+### Native backbone, compact DSpark and Turbo brquant (v0.4 reproduction)
+
+The native lossless backbone is converted bit-for-bit from the official safetensors without storing a second source copy (the existing external MXFP8 Engram table is reused, never modified):
+
+```sh
+export MODEL_HOME=/var/lib/deepriver/models/1214
+export BASE_FIRST_SHARD="$MODEL_HOME/IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf"
+export NATIVE_OUT=/var/lib/deepriver/models/1214/DeepSeek-V4.1-Flash-1214-Native-Lossless
+scripts/convert-native.sh --only 1          # dense shard (validates converter)
+scripts/convert-native.sh                    # all 9 shards (~300 GB free required)
+ENGRAM_MXFP8_PATH=/var/lib/deepriver/models/1214/DeepSeek-V4.1-Flash-1214-engram-MXFP8/DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file
+export ENGRAM_MXFP8_PATH
+export NATIVE_DSPARK_MODEL=/var/lib/deepriver/models/1214/DeepSeek-V4.1-Flash-1214-DSpark-IQ2XS/DeepSeek-V4.1-Flash-1214-DSpark-IQ2XS.gguf
+./start.sh --list-profiles                 # lists native/native-256k/native-1m and Uncensored variants
+./start.sh --yes --wait --profile native-256k
+```
+
+`native`, `native-uncensored` (legacy CLI, arbitrary `--context`) and the fixed-context `native-256k`/`native-1m` profiles select the native backbone, external MXFP8 Engram and the compact IQ2_XS DSpark declaratively; the Uncensored variants add the AtomicChat LoRA adapter. `config/deepriver.native.env` and `config/deepriver.native-perf.env` are the safe-cache and best-measured native configurations.
+
+The experimental Turbo candidate is built from the native checkpoint with the custom `brquant` pipeline (see `tools/turbo/README.md`; no weights are uploaded to this repository):
+
+```sh
+# 1. build brquant against llama.cpp ggml-base (once)
+cp -a "$HOME/llama.cpp/Rocm/llama.cpp/ggml" /tmp/ggml-src
+touch /tmp/ggml-src/ggml.pc.in
+cmake -S /tmp/ggml-src -B /tmp/ggml-build -DCMAKE_BUILD_TYPE=Release \
+  -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF -DGGML_NATIVE=ON \
+  -DBUILD_SHARED_LIBS=OFF -DGGML_OPENMP=OFF -DGGML_BACKEND_DL=OFF
+cmake --build /tmp/ggml-build --target ggml-base -j16
+g++ -O3 -march=native -std=c++17 -I/tmp/ggml-src/include \
+  tools/turbo/brquant.cpp /tmp/ggml-build/src/libggml-base.a \
+  -pthread -lm -ldl -o /tmp/brquant
+# 2. capture activation imatrix (single-token calibration decode)
+DS41_IMATRIX_DUMP=/tmp/imatrix.json bin/gufo-extensions/ds41_load_probe \
+  "$NATIVE_OUT"/DeepSeek-V4.1-Flash-1214-Lossless-MXFP4-MXFP8-00001-of-00009.gguf \
+  --decode "$CALIB_IDS" --stream-experts --expert-cache-bytes 34359738368
+# 3. plan a zero-1-bit recipe and assemble only from local checkpoints
+python3 tools/turbo/plan_recipe.py \
+  --measure artifacts/v0.4-turbo/measure-stage1.json \
+  --calibration artifacts/v0.4-turbo/calibration-frequency.json \
+  --kernel-cost artifacts/v0.4-turbo/kernel-cost.json \
+  --sensitivity artifacts/v0.4-turbo/layer-sensitivity.json \
+  --zero-one-bit --imatrix artifacts/v0.4-turbo/activation-imatrix.json \
+  --budget-gib 140 --cache-gib 96 \
+  --out artifacts/v0.4-turbo/plan-zero1bit-140.json \
+  --report artifacts/v0.4-turbo/recipe-report-zero1bit-140.json
+/tmp/brquant assemble --native "$NATIVE_OUT" \
+  --mixed "$MODEL_HOME/IQ2_XXS" \
+  --plan artifacts/v0.4-turbo/plan-zero1bit-140.json \
+  --imatrix artifacts/v0.4-turbo/activation-imatrix.json \
+  --out /var/lib/deepriver/models/1214/DeepSeek-V4.1-Flash-1214-Turbo --threads 32
+cp artifacts/v0.4-turbo/turbo.expert-histogram \
+  /var/lib/deepriver/models/1214/DeepSeek-V4.1-Flash-1214-Turbo/DeepSeek-V4.1-Flash-1214-Turbo-00001-of-00009.gguf.expert-histogram
+```
+
+`brquant build`/`assemble` refuses to create output unless the filesystem can hold the planned experts plus a 10% (min 8 GiB) margin; it never deletes existing models. Turbo remains experimental CLI-only (`./start.sh --profile turbo`) until validated; the legacy candidate metadata is preserved in `reports/legacy-turbo-20261217/`.
+
+Profile benchmark reproduction (`benchmarks/profile_bench.py`) against a running server:
+
+```sh
+python3 benchmarks/profile_bench.py --model DeepRiver-V4.1-Flash --name flash \
+  --out benchmarks/data/campaign-v-flash.json
+python3 benchmarks/profile_bench.py --model DeepRiver-V4.1-Flash-Native --name native \
+  --out benchmarks/data/campaign-v-native.json
+python3 benchmarks/profile_bench.py --model DeepRiver-V4.1-Flash-Turbo --name turbo \
+  --out benchmarks/data/campaign-v-turbo.json
+```
+
 ### Configuration
 
 Edit `config/deepriver.env`. The model paths must point at your download; everything else has a reviewed default:
@@ -922,7 +1014,7 @@ Notes that matter in practice:
 
 ## Engineering improvements
 
-Six patches, applied in order by `scripts/prepare-source.sh`. Each subsection states why it exists, what it changes, why it is correct, and what was measured.
+`scripts/prepare-source.sh` applies the complete patch series (0001–0025) from `vendor/gufo` in order. Patches 0001–0006 are summarised here; the v0.4 series (0007–0025) adds LoRA, external MXFP8 Engram, native MXFP4/MXFP8 kernels, wide prefill, streaming waves, adaptive DSpark and MXFP8 matrix cores. See `docs/NATIVE.md`, `docs/STREAMING.md`, `docs/TURBO.md`, `docs/OPTIMIZATIONS.md` and `PROJECT_STATUS.md` for mechanisms, measurements and experimental limits.
 
 ### 0001 — Content-based Engram discovery
 
@@ -993,6 +1085,8 @@ Six patches, applied in order by `scripts/prepare-source.sh`. Each subsection st
 | Prompt cache, scheduler, sampling, tokenizer, OpenAI/Anthropic HTTP surface | upstream Gufo | MIT |
 | Model architecture, weights, tokenizer, chat template, DSML tool syntax | DeepSeek / AtomicChat | weights are not distributed here |
 | Engram shard discovery, BF16 drafter projection, Markov BF16 quantizer, wide-prefill retention and prewarm, Engram I/O instrumentation, lazy vision upload | BlackRiver patch series 0001–0006 | MIT, in `patches/` |
+| LoRA runtime, external MXFP8 Engram, native MXFP4/MXFP8 decode + wide prefill, indexer MXFP8, branchless E2M1, sub-expert streaming waves, deterministic lookahead, adaptive DSpark, MXFP8 dense matrix cores | BlackRiver patch series 0007–0025 | MIT, in `patches/` |
+| Custom Turbo brquant quantization, activation imatrix, zero-1-bit recipe planner and disk guard | BlackRiver | MIT, in `tools/turbo/` (Turbo experimental; no weights committed) |
 | Launcher, preflight, memory budget, benchmark campaign, validation evidence | BlackRiver | MIT, in `scripts/`, `tools/`, `benchmarks/` |
 | BF16/FP16 dense weights with FP32 accumulation | upstream Gufo (StrixFold-inspired in the wider ecosystem) | used by the 1214 drafter path; not introduced here |
 | 256-token prompt checkpoints | StrixFold-inspired, not adopted for 1214 | this build uses Gufo's component continuation cache; no 256-token cadence was measured |
@@ -1029,21 +1123,22 @@ Six patches, applied in order by `scripts/prepare-source.sh`. Each subsection st
 │   ├── deepriver.env         default full-stack configuration
 │   ├── deepriver.validation.env  32K, safe cache, DSpark/vision off
 │   └── model-manifest.json   pinned sizes and SHA-256 per model file
-├── patches/                  patch series 0001..0006
+├── patches/                  patch series 0001..0025
 ├── scripts/                  bootstrap-deps, prepare-source, build,
 │                             build-watch, test-loader, check-static,
-│                             write-deps-env
+│                             write-deps-env, convert-native, validate-native-smoke
 ├── tools/                    preflight.py, memory_budget.py,
 │                             model_compat_check.py, gguf_inspect.py,
-│                             layout_check.cpp, stats.py
+│                             layout_check.cpp, stats.py, convert/, turbo/
 ├── bench/                    bench.sh / bench.py workload harness
 ├── benchmarks/               campaign.py + data/ (raw JSON, index.csv)
-├── benchmarks/               campaign harness, data/ records, evidence/ logs
-├── docs/                     ARCHITECTURE, COMPATIBILITY-1214,
-│                             MEMORY-BUDGET, BUILD, VALIDATION, BENCHMARKS,
+├── benchmarks/               campaign harness, profile_bench, data/ records, evidence/ logs
+├── docs/                     ARCHITECTURE, COMPATIBILITY-1214, NATIVE, STREAMING,
+│                             TURBO, MEMORY-BUDGET, BUILD, VALIDATION, BENCHMARKS,
 │                             METRICS, OPERATIONS, THIRD_PARTY
 ├── examples/                 curl-chat, curl-stream, curl-tools,
 │                             curl-vision, curl-anthropic, opencode.json
+├── reports/                  engineering reports, legacy Turbo records and handoffs
 ├── tests/                    shard-layout and tool tests
 ├── lib/gufo/                 engine SDK headers
 ├── vendor/gufo/              pinned upstream checkout (submodule)
@@ -1058,9 +1153,9 @@ Six patches, applied in order by `scripts/prepare-source.sh`. Each subsection st
 
 DeepRiver is MIT-licensed; see `LICENSE`. Copyright (c) 2026 BlackRiver.
 
-- **Gufo** — the inference engine. Upstream [gufo-org/gufo](https://github.com/gufo-org/gufo), MIT, pinned at commit `adb90a3618869d27ec94d10908324d899527f7b2`, version 0.42.0. The HIP kernels, decoder graph, expert streaming, DSpark runtime, prompt cache, scheduler, tokenizer and HTTP surface are Gufo's work. DeepRiver applies a six-patch series and does not reimplement inference.
+- **Gufo** — the inference engine. Upstream [gufo-org/gufo](https://github.com/gufo-org/gufo), MIT, pinned at commit `adb90a3618869d27ec94d10908324d899527f7b2`, version 0.42.0. The HIP kernels, decoder graph, expert streaming, DSpark runtime, prompt cache, scheduler, tokenizer and HTTP surface are Gufo's work. DeepRiver applies a 25-patch series and does not reimplement the base inference engine; the Turbo quantizer uses llama.cpp ggml quantizers and brquant code in `tools/turbo/`.
 - **franzmoca/ds41-gufo-extension** — secondary reference for the DeepSeek V4.1 extension, MIT, commit `1475651c776495cb5017b7adb26a0575f303a4aa`, version 0.7.0. Not vendored; used as a cross-check. Its Engram-last assumption is the one this project had to replace.
-- **AtomicChat** — the GGUF quantization, `DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF`, revision `253fc5128d161f8824a2f3a52f7335dfdf71685f`. The IQ2_XXS backbone and IQ4_NL Engram are their build; DeepRiver performs no additional quantization.
+- **AtomicChat** — the GGUF quantization, `DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF`, revision `253fc5128d161f8824a2f3a52f7335dfdf71685f`. The IQ2_XXS backbone and IQ4_NL Engram are their build; DeepRiver performs no additional quantization of the Flash profile. The native lossless backbone is converted bit-for-bit from the official safetensors by `scripts/convert-native.sh`; the experimental Turbo candidate uses `brquant` and is not distributed here.
 - **DeepSeek** — the model architecture, weights, tokenizer, chat template, DSpark drafter and DSML tool syntax. The model is distributed under its own licence in the model repository, not here.
 - **StrixFold / TensorFold** — inspiration for several systems techniques considered in this project (BF16/FP16 dense weights with FP32 accumulation, prompt checkpoints, direct/asynchronous I/O, prefill splitting, L2 prefetch, adaptive drafting). The table in [Engineering improvements](#engineering-improvements) states which were adopted, which were not, and where they live; no code was copied from those projects.
 - **llama.cpp** — the quantized GEMV/MMQ kernels vendored inside Gufo, MIT; the class-LRU eviction policy is after llama.cpp's ClassLRU.
