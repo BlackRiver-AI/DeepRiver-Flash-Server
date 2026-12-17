@@ -8,7 +8,7 @@ other Strix Halo work that were considered and where they landed.
 **Attribution.** The engine, the HIP kernels, the 40-layer decoder, the MoE and
 attention paths, the Engram kernels, the DSpark algorithm and the vision tower
 are upstream Gufo 0.42.0 (MIT, commit
-`adb90a3618869d27ec94d10908324d899527f7b2`). DeepRiver wrote patches 0001–0025
+`adb90a3618869d27ec94d10908324d899527f7b2`). DeepRiver wrote patches 0001–0027
 and nothing in the kernel set beyond the two additions named below
 (`ds41_v41_matmul_bf16_batch` in 0002 and the type template plus `bf16` flag in
 0004). No upstream file was rewritten wholesale; `scripts/prepare-source.sh`
@@ -398,4 +398,4 @@ were softened so learned drafting stays active on lower-residency profiles.
 `draft_sampling_test`, `expert_stream_test` (sub-expert readiness, prefetch
 cancellation/isolation, larger-class slot reuse), and backbone probes on Flash,
 High and Native (48-token tool-planning prompt, 8 greedy tokens, 32 GiB cache)
-pass. See [`reports/0025-campaign-iv-handoff.md`](../reports/0025-campaign-iv-handoff.md) and [`reports/0026-zero1bit-turbo-handoff.md`](../reports/0026-zero1bit-turbo-handoff.md) for measured results.
+pass. Patch 0027 closes a wave readiness check/complete race in the patch 0025 overlap loop (see [`reports/0027-wave-readiness-race-handoff.md`](../reports/0027-wave-readiness-race-handoff.md)). See [`reports/0025-campaign-iv-handoff.md`](../reports/0025-campaign-iv-handoff.md) and [`reports/0026-zero1bit-turbo-handoff.md`](../reports/0026-zero1bit-turbo-handoff.md) for measured results.

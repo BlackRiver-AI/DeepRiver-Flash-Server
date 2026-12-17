@@ -168,7 +168,7 @@ discovery expects a table-only shard.
 │   ├── deepriver.env              reviewed defaults, full stack
 │   ├── deepriver.validation.env   32K / safe / DSpark+vision off
 │   └── model-manifest.json        pinned files, sizes, sha256
-├── patches/0001..0025
+├── patches/0001..0027
 ├── scripts/                       bootstrap-deps, prepare-source, build,
 │                                  build-watch, check-static, test-loader
 ├── tools/                         preflight, memory_budget, model_compat_check,
@@ -199,7 +199,7 @@ cd /opt/deepriver
 # 1. Headers, isolated under deps/sysroot (no sudo, no system change)
 scripts/bootstrap-deps.sh
 
-# 2. vendor/gufo + patches/0001..0025 -> build/src (idempotent)
+# 2. vendor/gufo + patches/0001..0027 -> build/src (idempotent)
 scripts/prepare-source.sh
 
 # 3. configure, compile, install -> bin/gufo

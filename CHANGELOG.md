@@ -13,6 +13,30 @@ contributes the patch series in `patches/` and the launcher, preflight,
 benchmark and validation tooling. The checkpoint is AtomicChat's quantization
 of DeepSeek's model.
 
+## [0.4.1] - 2026-12-17 (sub-expert wave readiness race fix)
+
+### Fixed
+- **Intermittent `failed to stage experts or run overlapped work` /
+  `DSpark verification failed`** during decode and short prefill on all
+  profiles (Flash, High, Native, Turbo). In the sub-expert streaming overlap
+  callback (patch 0025), the wave loop checked expert piece readiness, then
+  checked `DemandDone()` and failed when no work had been ready in that scan.
+  A worker could publish the last piece bit between those two checks, leaving
+  a finished phase classified as stuck and aborting the request with HTTP 500
+  (or a stream error). Patch 0027 rescans the readiness bits after
+  `DemandDone()` returns true and only fails if no piece is ready, closing the
+  check/complete race. No checkpoint, profile, model output or cache layout
+  changed.
+
+### Verification
+- Reproduced reliably on Flash with a 60 GB expert cache: request 2 failed on
+  the pre-0027 binary at layer 8 (`wave demand done without progress`,
+  `ready=0x7`, `tasks=9`). The fixed binary passed the same seed and a
+  24-request stress run at that reduced cache with ~87% route hits.
+- Clean `scripts/prepare-source.sh` (patches 0001–0027), `BUILD_TESTS=1
+  scripts/build.sh`, engine unit tests (`expert_stream_test`, native GEMV,
+  draft sampling) and `scripts/check-publication.sh` pass.
+
 ## [0.4.0] - 2026-12-17 (campaign V: zero-1-bit Turbo rebuilt and measured)
 
 ### Zero-1-bit Turbo rebuild

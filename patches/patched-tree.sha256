@@ -1283,7 +1283,7 @@ d523a46ced99bda8a41f17077b13afeb893bb541de7699eb6a7330cabe1fa9d2  ./src/models/d
 5fbf3b5cf7f30a8b88e2df634185baebeabfa24c9b416799554464815257033b  ./src/models/deepseek41flash/runtime/shard_layout.h
 3d2db4a3dadbc11791dd8c468d32ffd4fe36791cb599591ad9919aab7df862a3  ./src/models/deepseek41flash/runtime/tensor_types.h
 25c33493f5399426d27dd7561abb66c9ee50ad6f7ce9ed8a6ea6ce36ec02986c  ./src/models/deepseek41flash/runtime/tokenizer.cpp
-9a5fc60e8daa0583291b0f5bcb4bbb80b5cd4798aec4f68a54636a8f5982521b  ./src/models/deepseek41flash/runtime/v41_decode.cpp
+a4814d37fbd56c908e756ca6513510fc625f7c9bf7e57cd7174703891c117ee9  ./src/models/deepseek41flash/runtime/v41_decode.cpp
 ea8acf180b95c7f76cc30b247d1559e14a26de26c27b15b5666412cf3243a5ac  ./src/models/deepseek41flash/runtime/v41_dspark.cpp
 c0b65e0930352ef42ec47f5cc2f56169e79f2b0c5a5bef8e46f07904b9138175  ./src/models/deepseek41flash/runtime/v41_dspark.h
 4eb3f5b2e62520f22d684446971245571f88dfa666e742e1d76f1eb24776dd73  ./src/models/deepseek41flash/runtime/v41_session.cpp

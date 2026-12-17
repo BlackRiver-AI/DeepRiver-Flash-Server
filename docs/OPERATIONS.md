@@ -123,7 +123,7 @@ never duplicates a weight or reloads the backbone.
 | `native-uncensored-256k` | native lossless | external MXFP8 | AtomicChat rank 1 | fixed 262,144 context; compact DSpark |
 | `native-uncensored-1m` | native lossless | external MXFP8 | AtomicChat rank 1 | fixed 1,048,576 context; compact DSpark |
 | `native` / `native-uncensored` | native lossless | external MXFP8 | none / AtomicChat | legacy CLI profiles, arbitrary context; compact DSpark |
-| `turbo` | Turbo candidate | external MXFP8 | none | **experimental**, hidden from the Workspace picker; compact DSpark |
+| `turbo` | Turbo candidate | external MXFP8 | none | **experimental, shown in Workspace 6.13.135 under an Experimental group; compact DSpark |
 
 The profile name is the primary served identifier and
 `blackriver-deepriver-flash-1214` stays a working alias for existing clients.

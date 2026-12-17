@@ -452,7 +452,7 @@ campaign records when you want a number other people can reproduce.
 ## 8. Reporting template
 
 ```
-build:         gufo 0.42.0-deepriver (adb90a3…) + patches 0001-0025
+build:         gufo 0.42.0-deepriver (adb90a3…) + patches 0001-0027
 binary sha256: <64 hex>
 profile/cache: maximum, <n> GiB (<n> % of the 123.00 GiB routed experts)
 context:       1048576, sessions 1

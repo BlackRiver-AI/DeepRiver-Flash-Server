@@ -9,7 +9,7 @@ A local, OpenAI-compatible inference server that runs the complete DeepSeek V4.1
 [![ROCm 7.15](https://img.shields.io/badge/ROCm-7.15-ED1C24)](https://rocm.docs.amd.com/)
 [![gfx1151](https://img.shields.io/badge/GPU-gfx1151-1F6FEB)](#hardware-measured)
 [![Model](https://img.shields.io/badge/model-DeepSeek%20V4.1%20Flash%201214-4B32C3)](#model-configuration)
-[![Version](https://img.shields.io/badge/version-v0.4.0-success)](#status)
+[![Version](https://img.shields.io/badge/version-v0.4.1-success)](#status)
 
 DeepRiver is not a new inference engine. It is the upstream Gufo engine at a pinned commit, a 25-patch series that makes that engine load and serve this exact checkpoint (and its lossless native backbone) correctly, a custom quantization and streaming toolchain, and the operational tooling needed to run it reproducibly on one machine. The HIP kernels, the model architecture, the DSpark drafter algorithm, the vision tower and the model weights are upstream and third-party work; the patch series, the launcher, the preflight/budget/bench tooling and the validation and benchmark campaigns are BlackRiver's.
 
@@ -65,7 +65,7 @@ Estimated allocation for the measured configuration (1,048,576-token context, on
 
 ## Status
 
-Validated means a recorded run with captured evidence in this repository; it does not mean "should work". Stable v0.4.0 results are on `main`; the historical v0.3.2 release results remain below, and `v0.4-dev` stays public for follow-up development.
+Validated means a recorded run with captured evidence in this repository; it does not mean "should work". Stable v0.4.1 results are on `main`; the historical v0.3.2 release results remain below, and `v0.4-dev` stays public for follow-up development.
 
 ### Stable v0.3.2 (previous release)
 
@@ -83,7 +83,7 @@ Validated means a recorded run with captured evidence in this repository; it doe
 | 1M context | allocated only | `--context 1048576` is accepted and the KV is sized for it; retrieval quality beyond 32K tokens is **not** fully validated |
 | Sampled decoding under speculation | not proven | at temperature 0.8 with seed 42 the RNG streams differ from non-speculative decoding; distributional equivalence is **not** established |
 
-### Stable v0.4.0 (main) and continuing v0.4-dev
+### Stable v0.4.1 (main) and continuing v0.4-dev
 
 Measured on the reference machine:
 
@@ -93,6 +93,7 @@ Measured on the reference machine:
 - **Native adapter / vision / tools / 1M context**: 122 adapter sites load and execute; vision and tool calls pass on native profiles; 1M-context needle answered with compact DSpark.
 - **Native / Native-Uncensored profiles** (legacy CLI `native`, `native-uncensored`; fixed-context Workspace/CLI profiles `native-256k`/`native-1m` with `uncensored` variants): validated on 2026-12-17; exact 262,144 and 1,048,576 context enforcement; LoRA only on Uncensored; compact DSpark on all native profiles.
 - **Streaming (patch 0025)**: sub-expert readiness (`PartsReady`/`DemandDone`/`DemandFailed`) launches gate+up waves before down finishes; deterministic 8 MiB cold-demand lookahead; cache slot reuse across size classes; prefetch cancellation/isolation tests pass. Native N=4/8 batch logits equal serial bit-for-bit.
+- **Wave readiness race fix (patch 0027)**: rescans piece readiness after `DemandDone()` before treating a wave phase as stuck, eliminating intermittent `failed to stage experts or run overlapped work` / `DSpark verification failed` errors under cache misses (reproduced on Flash at 60 GB cache; fixed build passed 24/24 stress requests).
 - **MXFP8 dense matrix-core path (type 43, patch 0025)**: unit-tested against CPU decode; native N=4/8 batch equals serial bit-for-bit.
 - **Adaptive DSpark depth (patch 0025)**: learned confidence + top1–top2 logit margin + expert-cache residency feed draft width; greedy outputs unchanged by width policy; kernel/unit tests pass.
 - **brquant zero-1-bit Turbo rebuild (2026-12-17)**: 139.91 GiB expert plan using only IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/MXFP4 (zero IQ1 types), 80 tensors requantized from the native MXFP4 checkpoint with the captured activation imatrix, 37 reused from the local mixed checkpoint and 3 copied natively; all 384 experts/layer verified, native dense shard hardlinked unchanged, external MXFP8 Engram shared. 320-token quality: PPL 8.556 vs Native 7.763 / Flash 8.307; KL mean 0.210, top-1 agreement 83.7% vs Native (better PPL, KL and top-1 than the legacy Turbo 8.703/0.256/79.3%). Executed coding tasks 9/13 (same as Flash and Native).
@@ -100,8 +101,8 @@ Measured on the reference machine:
 
 Experimental / development targets (not guaranteed):
 
-- **Turbo** remains an experimental CLI-only profile (hidden from the Workspace picker) until its rebuilt zero-1-bit checkpoint is validated for quality and sustained speed. The legacy candidate measured 12.5 tok/s with compact DSpark at 92 GiB cache and 320-token PPL 8.70 vs native 7.95; its manifest/recipe/results are preserved in `reports/legacy-turbo-20261217/`.
-- **Development target** for Turbo was 30–40 tok/s sustained with production-sized expert caches without unnecessary quality loss. The rebuilt candidate reached **23.3 tok/s** on code (up from 12.5 tok/s on the legacy candidate) but did **not** reach the 30–40 target; Turbo stays experimental and hidden from the Workspace picker. The remaining limit is expert-cache misses on 139.91 GiB of experts with a ~92 GiB cache (65.7% resident) and the resulting host wait, not raw prefill or dense matrix-core throughput.
+- **Turbo** remains an explicitly experimental profile (not a stable release); Workspace 6.13.135 exposes it under the Experimental group and warning for testing. The legacy candidate measured 12.5 tok/s with compact DSpark at 92 GiB cache and 320-token PPL 8.70 vs native 7.95; its manifest/recipe/results are preserved in `reports/legacy-turbo-20261217/`.
+- **Development target** for Turbo was 30–40 tok/s sustained with production-sized expert caches without unnecessary quality loss. The rebuilt candidate reached **23.3 tok/s** on code (up from 12.5 tok/s on the legacy candidate) but did **not** reach the 30–40 target; Turbo stays experimental and is shown in Workspace with an explicit Experimental group and warning. The remaining limit is expert-cache misses on 139.91 GiB of experts with a ~92 GiB cache (65.7% resident) and the resulting host wait, not raw prefill or dense matrix-core throughput.
 - Native 1M full-length retrieval beyond the recorded 10.3K needle, sampled speculation equivalence and multi-session throughput remain unvalidated.
 
 ---
@@ -698,7 +699,7 @@ cp artifacts/v0.4-turbo/turbo.expert-histogram \
   /var/lib/deepriver/models/1214/DeepSeek-V4.1-Flash-1214-Turbo/DeepSeek-V4.1-Flash-1214-Turbo-00001-of-00009.gguf.expert-histogram
 ```
 
-`brquant build`/`assemble` refuses to create output unless the filesystem can hold the planned experts plus a 10% (min 8 GiB) margin; it never deletes existing models. Turbo remains experimental CLI-only (`./start.sh --profile turbo`) until validated; the legacy candidate metadata is preserved in `reports/legacy-turbo-20261217/`.
+`brquant build`/`assemble` refuses to create output unless the filesystem can hold the planned experts plus a 10% (min 8 GiB) margin; it never deletes existing models. Turbo remains experimental (`./start.sh --profile turbo`, or the Experimental group in Workspace 6.13.135 with its not-a-stable-release warning); the legacy candidate metadata is preserved in `reports/legacy-turbo-20261217/`.
 
 Profile benchmark reproduction (`benchmarks/profile_bench.py`) against a running server:
 
@@ -1059,7 +1060,7 @@ Notes that matter in practice:
 
 ## Engineering improvements
 
-`scripts/prepare-source.sh` applies the complete patch series (0001–0025) from `vendor/gufo` in order. Patches 0001–0006 are summarised here; the v0.4 series (0007–0025) adds LoRA, external MXFP8 Engram, native MXFP4/MXFP8 kernels, wide prefill, streaming waves, adaptive DSpark and MXFP8 matrix cores. See `docs/NATIVE.md`, `docs/STREAMING.md`, `docs/TURBO.md`, `docs/OPTIMIZATIONS.md` and `PROJECT_STATUS.md` for mechanisms, measurements and experimental limits.
+`scripts/prepare-source.sh` applies the complete patch series (0001–0027) from `vendor/gufo` in order. Patches 0001–0006 are summarised here; the v0.4 series (0007–0027) adds LoRA, external MXFP8 Engram, native MXFP4/MXFP8 kernels, wide prefill, streaming waves, adaptive DSpark and MXFP8 matrix cores. See `docs/NATIVE.md`, `docs/STREAMING.md`, `docs/TURBO.md`, `docs/OPTIMIZATIONS.md` and `PROJECT_STATUS.md` for mechanisms, measurements and experimental limits.
 
 ### 0001 — Content-based Engram discovery
 
@@ -1130,7 +1131,7 @@ Notes that matter in practice:
 | Prompt cache, scheduler, sampling, tokenizer, OpenAI/Anthropic HTTP surface | upstream Gufo | MIT |
 | Model architecture, weights, tokenizer, chat template, DSML tool syntax | DeepSeek / AtomicChat | weights are not distributed here |
 | Engram shard discovery, BF16 drafter projection, Markov BF16 quantizer, wide-prefill retention and prewarm, Engram I/O instrumentation, lazy vision upload | BlackRiver patch series 0001–0006 | MIT, in `patches/` |
-| LoRA runtime, external MXFP8 Engram, native MXFP4/MXFP8 decode + wide prefill, indexer MXFP8, branchless E2M1, sub-expert streaming waves, deterministic lookahead, adaptive DSpark, MXFP8 dense matrix cores | BlackRiver patch series 0007–0025 | MIT, in `patches/` |
+| LoRA runtime, external MXFP8 Engram, native MXFP4/MXFP8 decode + wide prefill, indexer MXFP8, branchless E2M1, sub-expert streaming waves, deterministic lookahead, adaptive DSpark, MXFP8 dense matrix cores, wave readiness fix | BlackRiver patch series 0007–0027 | MIT, in `patches/` |
 | Custom Turbo brquant quantization, activation imatrix, zero-1-bit recipe planner and disk guard | BlackRiver | MIT, in `tools/turbo/` (Turbo experimental; no weights committed) |
 | Launcher, preflight, memory budget, benchmark campaign, validation evidence | BlackRiver | MIT, in `scripts/`, `tools/`, `benchmarks/` |
 | BF16/FP16 dense weights with FP32 accumulation | upstream Gufo (StrixFold-inspired in the wider ecosystem) | used by the 1214 drafter path; not introduced here |
@@ -1168,7 +1169,7 @@ Notes that matter in practice:
 │   ├── deepriver.env         default full-stack configuration
 │   ├── deepriver.validation.env  32K, safe cache, DSpark/vision off
 │   └── model-manifest.json   pinned sizes and SHA-256 per model file
-├── patches/                  patch series 0001..0025
+├── patches/                  patch series 0001..0027
 ├── scripts/                  bootstrap-deps, prepare-source, build,
 │                             build-watch, test-loader, check-static,
 │                             write-deps-env, convert-native, validate-native-smoke
@@ -1222,7 +1223,7 @@ If you reference this work, cite the repository (replace `<owner>/<repo>` with t
                   on a single 128 GB gfx1151 machine},
   author       = {{BlackRiver}},
   year         = {2026},
-  version      = {v0.4.0},
+  version      = {v0.4.1},
   note         = {Expert streaming, SSD-backed Engram, DSpark speculative
                   decoding and persistent prompt caching for the full
                   232 GiB checkpoint. MIT licence; model weights not included.},

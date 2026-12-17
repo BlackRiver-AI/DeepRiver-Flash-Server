@@ -267,4 +267,4 @@ headroom) so RuntimeAdmission admits the launch. Each configuration passed a
 managed startup/streaming/reasoning/tool/vision smoke test at its exact declared
 context (no full-length-context claim). The legacy `native` and
 `native-uncensored` profiles remain available and also use the compact drafter.
-`turbo` is marked experimental and is hidden from the Workspace picker.
+`turbo` is marked experimental and is shown in Workspace 6.13.135 under an explicit Experimental group and warning.

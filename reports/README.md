@@ -33,6 +33,7 @@ gufo version 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)
 | [Negative results](negative-results.md) | — | — | rejected experiments | FP32 widening of the drafter, the first single-stride BF16 kernel, `PREFILL_BATCH=4096` as a prefill speedup, and several imported techniques |
 | [0025 — Campaign IV handoff](0025-campaign-iv-handoff.md) | `f3583f9` | `patches/0025-native-streaming-mxfp8-dspark.patch` | landed on v0.4-dev | MXFP8 dense matrix-core type 43, sub-expert streaming waves, deterministic lookahead, adaptive DSpark depth, cache slot reuse; native N=4/8 batch equals serial bit-for-bit |
 | [0026 — Campaign V zero-1-bit Turbo handoff](0026-zero1bit-turbo-handoff.md) | `499cc81` | `patches/0026-fast-mxfp8-gemv-and-adaptive-turbo.patch` | measured, Turbo experimental | legacy Turbo archived/deleted after hardlink check; zero-1-bit 139.91 GiB Turbo rebuilt with activation imatrix; PPL 8.556 vs Native 7.763 / Flash 8.307; code 23.3 tok/s vs Flash 30.8 / Native 10.4 at ~92 GiB caches; 30–40 target not reached |
+| [0027 — Wave readiness race handoff](0027-wave-readiness-race-handoff.md) | v0.4.1 | `patches/0027-fix-wave-readiness-race.patch` | released | rescans piece readiness after `DemandDone()` so a piece published between scan and completion check cannot fail a finished wave phase; reproduced at 60 GB cache then 24/24 stress requests passed |
 
 ## Conventions used in every report
 

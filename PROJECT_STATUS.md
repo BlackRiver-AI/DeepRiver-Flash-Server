@@ -1,7 +1,7 @@
 # Project status
 
 - **Repository:** <https://github.com/BlackRiver-AI/DeepRiver-Flash-Server>
-- **Release:** <https://github.com/BlackRiver-AI/DeepRiver-Flash-Server/releases/tag/v0.4.0>
+- **Release:** <https://github.com/BlackRiver-AI/DeepRiver-Flash-Server/releases/tag/v0.4.1>
 - **Issues:** <https://github.com/BlackRiver-AI/DeepRiver-Flash-Server/issues>
 
 Always-current summary. Measurements are from the reference machine; unmeasured
@@ -9,25 +9,28 @@ items say so. Nothing here is a promise.
 
 ## Versions and commits
 
-- **Current stable:** v0.4.0 (`v0.4.0`, branch `main`), 2026-12-17, including
+- **Current stable:** v0.4.1 (`v0.4.1`, branch `main`), 2026-12-17, the v0.4.0
+  feature set plus the patch 0027 sub-expert wave readiness race fix. Includes
   Native/Native-Uncensored profiles, compact DSpark, streaming/adaptive-DSpark
   changes, MXFP8 matrix cores and the experimental zero-1-bit Turbo build.
 - **Development:** `v0.4-dev` (public branch kept open for independent review
-  after v0.4.0). See `docs/NATIVE.md`, `docs/STREAMING.md`, `docs/TURBO.md`,
-  `reports/0025-campaign-iv-handoff.md`, `reports/0026-zero1bit-turbo-handoff.md`
-  and the changelog.
-- **Previous releases:** v0.3.2 (`v0.3.2`), v0.2.0 (`v0.2.0`) and v0.1.0 (`v0.1.0`), preserved as rollback targets.
-- **Development branch:** `v0.4-dev` (kept public for independent review; v0.4.0 released from it on `main`); feature branches remain as archived history.
+  after v0.4.1). See `docs/NATIVE.md`, `docs/STREAMING.md`, `docs/TURBO.md`,
+  `reports/0025-campaign-iv-handoff.md`, `reports/0026-zero1bit-turbo-handoff.md`,
+  `reports/0027-wave-readiness-race-handoff.md` and the changelog.
+- **Previous releases:** v0.4.0 (`v0.4.0`), v0.3.2 (`v0.3.2`), v0.2.0 (`v0.2.0`) and v0.1.0 (`v0.1.0`), preserved as rollback targets.
+- **Development branch:** `v0.4-dev` (kept public for independent review; v0.4.1 released from it on `main`); feature branches remain as archived history.
 - **Latest development commit:** run `git log -1`.
 - **Engine:** upstream Gufo 0.42.0, commit
-  `adb90a3618869d27ec94d10908324d899527f7b2`, plus patches 0001-0025.
+  `adb90a3618869d27ec94d10908324d899527f7b2`, plus patches 0001-0027.
   `bin/gufo --version` reports `gufo version 0.42.0-deepriver
   (adb90a3618869d27ec94d10908324d899527f7b2)`.
-- **Model profiles:** eight Workspace-visible profiles (`flash`,
+- **Model profiles:** eight standard Workspace-visible profiles (`flash`,
   `flash-uncensored`, `high`, `high-uncensored`, `native-256k`, `native-1m`,
   `native-uncensored-256k`, `native-uncensored-1m`), legacy CLI profiles
-  `native`/`native-uncensored`, and experimental CLI-only `turbo`. The
-  installed Workspace 6.13.133 is not modified by v0.4 development.
+  `native`/`native-uncensored`, and the experimental `turbo` profile exposed in
+  Workspace 6.13.135 under an explicit Experimental group and warning. The
+  installed Workspace reads serverRelease 0.4.1 dynamically from this
+  repository's changelog.
 - **Served model names:** the selected profile plus
   `blackriver-deepriver-flash-1214` as an alias.
 
@@ -75,7 +78,7 @@ The complete protocol is in `docs/BENCHMARKING.md`; the raw JSON records are in
 
 ## Architecture in five lines
 
-1. Upstream Gufo 0.42.0 at a pinned commit, patched by the 0001-0025 series;
+1. Upstream Gufo 0.42.0 at a pinned commit, patched by the 0001-0027 series;
    the inference engine is not reimplemented here, while the custom brquant
    quantizer and streaming/adaptive-DSpark policy edits live in `patches/` and
    `tools/turbo/`.
@@ -134,6 +137,11 @@ Completed and measured on 2026-12-17:
     cancellation/isolation, cache reuse;
   - probe validation on Flash/High/Native backbones (48-token agent prompt,
     8 greedy tokens, 32 GiB cache): median step 193.3 / 182.9 / 530.2 ms.
+  - patch 0027 closes a check/complete race in the wave readiness loop: it
+    rescans piece readiness after `DemandDone()` before treating a phase as
+    stuck, eliminating intermittent `failed to stage experts or run overlapped
+    work` / `DSpark verification failed` errors under cache misses (reproduced
+    on Flash at 60 GB cache; fixed build passed 24/24 stress requests).
 - **Turbo revisit**: activation imatrix capture (`DS41_IMATRIX_DUMP`),
   `brquant --imatrix`, `plan_recipe.py --zero-one-bit`; zero-1-bit 139.91 GiB
   plan uses only IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/MXFP4, predicted weighted RMSE
@@ -174,11 +182,11 @@ Completed and measured on 2026-12-17:
   16.94 / 14.76 / 9.24 tok/s. Prefill 4K: Flash 809.7, Native 206.6, Turbo
   484.3 tok/s. Coding tasks 9/13 on all three. Raw records:
   `benchmarks/data/20261217-campaign-v-*.json`.
-- Turbo remains **experimental** and hidden from the Workspace picker: it
-  improved from the legacy 12.5 tok/s to 23.3 tok/s (code) but did not reach
-  the 30–40 tok/s development target; expert-cache misses on 139.91 GiB
-  experts with a ~92 GiB cache (65.7% resident) and resulting host wait are
-  the binding limit.
+- Turbo remains **experimental** and is shown in Workspace 6.13.135 under an
+  explicit Experimental group and warning: it improved from the legacy
+  12.5 tok/s to 23.3 tok/s (code) but did not reach the 30–40 tok/s development
+  target; expert-cache misses on 139.91 GiB experts with a ~92 GiB cache
+  (65.7% resident) and resulting host wait are the binding limit.
 
 ## V0.3 investigation (in progress, no accepted throughput patch yet)
 

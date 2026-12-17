@@ -3,7 +3,7 @@
 BlackRiver DeepRiver Flash Server is a product layer around a patched Gufo
 engine. The engine is upstream Gufo 0.42.0 at commit
 `adb90a3618869d27ec94d10908324d899527f7b2` (MIT), modified by
-`patches/0001`–`0025`. DeepRiver wrote none of the HIP kernels, the decoder,
+`patches/0001`–`0027`. DeepRiver wrote none of the HIP kernels, the decoder,
 the MoE path, the attention path, the Engram kernels, the vision tower or the
 DSpark algorithm; those are upstream. See
 [THIRD_PARTY.md](THIRD_PARTY.md) and the attribution section of
@@ -12,7 +12,7 @@ DSpark algorithm; those are upstream. See
 The parts DeepRiver does own are the shard-layout discovery (patch 0001), the
 grouped BF16 drafter projection (0002), the wide-prefill retention and prewarm
 (0003), the BF16 Markov quantiser (0004), Engram I/O instrumentation (0005),
-lazy vision upload (0006), the v0.4 series (0007–0025: LoRA runtime, external
+lazy vision upload (0006), the v0.4 series (0007–0027: LoRA runtime, external
 MXFP8 Engram, native MXFP4/MXFP8 decode and wide prefill, MXFP8 indexer/dense
 matrix cores, branchless E2M1, sub-expert streaming waves, deterministic
 lookahead, adaptive DSpark), and everything outside `build/src/`: `start.sh`,
@@ -245,7 +245,7 @@ MXFP8 Engram table is shared with the mixed backbone and never modified.
 `DS41_F32_ROUTERS=1` keeps the checkpoint's F32 routers; `DS41_NATIVE_BACKBONE`
 selects the native path where required.
 
-Kernel paths in patches 0017–0025:
+Kernel paths in patches 0017–0027:
 
 * MXFP4 routed-expert decode GEMV (single, grouped, streamed tables) and
   branchless E2M1; MXFP4 batched prefill (`Format<39>`) on the FP16
@@ -260,7 +260,7 @@ Kernel paths in patches 0017–0025:
 `flash-uncensored`, `high`, `high-uncensored`) and the fixed-context native
 profiles (`native-256k`, `native-1m`, and their `-uncensored` variants); the
 legacy CLI profiles `native`/`native-uncensored` keep arbitrary context and
-the experimental CLI-only `turbo` profile is hidden from the Workspace picker.
+the experimental `turbo` profile is shown in Workspace 6.13.135 under an explicit Experimental group and warning.
 `start.sh` resolves profile backbone, Engram table, adapter, fixed context and
 compact IQ2_XS DSpark declaratively and never modifies the checkpoint.
 
