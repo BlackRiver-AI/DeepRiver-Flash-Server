@@ -1,0 +1,122 @@
+--- a/src/models/deepseek41flash/kernels/rocm/ds41_lora.hip.cpp
++++ b/src/models/deepseek41flash/kernels/rocm/ds41_lora.hip.cpp
+@@ -100,6 +100,57 @@
+   *yp = __builtin_fmaf(scale, acc, *yp);
+ }
+ 
++/* Fused per-slot fast path: one 256-thread block per routed slot (or per row
++ * for a dense site, whose ids are zeros). The k-reduction runs across the
++ * whole block and is reduced in a fixed shared-memory tree; all ranks finish
++ * before the same block expands B @ t over the m output rows. One launch per
++ * site instead of two, and no serial single-thread loop over k. Deterministic
++ * for a given row/slot; numerically within a few FP32 ULPs of the scalar
++ * reference. */
++__global__ void lora_slots_fused_kernel(const float* __restrict__ a,
++                                        const float* __restrict__ b,
++                                        const float* __restrict__ x,
++                                        const int32_t* __restrict__ ids,
++                                        float scale, float* __restrict__ y,
++                                        uint32_t m, uint32_t k, uint32_t rank) {
++  const uint32_t slot = blockIdx.x;
++  const int32_t id = ids[slot];
++  if (id < 0)
++    return;
++  constexpr uint32_t kThreads = 256;
++  __shared__ float reduce[kThreads];
++  __shared__ float t[256];
++  const uint32_t tid = threadIdx.x;
++  const float* xrow = x + (uint64_t)slot * k;
++  for (uint32_t i = 0; i < rank; ++i) {
++    const float* arow = a + ((uint64_t)id * rank + i) * k;
++    float acc = 0.0f;
++    for (uint32_t j = tid; j < k; j += kThreads)
++      acc += arow[j] * xrow[j];
++    reduce[tid] = acc;
++    __syncthreads();
++    for (uint32_t stride = kThreads / 2; stride > 0; stride >>= 1) {
++      if (tid < stride)
++        reduce[tid] += reduce[tid + stride];
++      __syncthreads();
++    }
++    if (tid == 0)
++      t[i] = reduce[0];
++    __syncthreads();
++  }
++  const float* brow = b + (uint64_t)id * m * rank;
++  float* yrow = y + (uint64_t)slot * m;
++  for (uint32_t row = tid; row < m; row += kThreads) {
++    const float* br = brow + (uint64_t)row * rank;
++    float acc = 0.0f;
++    for (uint32_t i = 0; i < rank; ++i) {
++#pragma clang fp reassociate(off)
++      acc = __builtin_fmaf(br[i], t[i], acc);
++    }
++    yrow[row] = __builtin_fmaf(scale, acc, yrow[row]);
++  }
++}
++
+ }  // namespace
+ 
+ int ds41_lora_apply_slots(int rank, const float* a, const float* b, float scale,
+@@ -127,6 +178,24 @@
+                  hipGetErrorString(err));
+     return 1;
+   }
++  return 0;
++}
++
++int ds41_lora_apply_slots_fast(int rank, const float* a, const float* b,
++                               float scale, const float* x, const int32_t* ids,
++                               uint32_t slots, uint32_t m, uint32_t k,
++                               float* y, float* /*t*/) {
++  if (rank <= 0 || rank > 256 || !a || !b || !x || !ids || !y || slots == 0 ||
++      m == 0 || k == 0)
++    return 1;
++  lora_slots_fused_kernel<<<slots, 256>>>(
++      a, b, x, ids, scale, y, m, k, (uint32_t)rank);
++  const hipError_t err = hipGetLastError();
++  if (err != hipSuccess) {
++    std::fprintf(stderr, "ds41: lora fast slot launch failed: %s\n",
++                 hipGetErrorString(err));
++    return 1;
++  }
+   return 0;
+ }
+ 
+--- a/src/models/deepseek41flash/kernels/rocm/ds41_lora.h
++++ b/src/models/deepseek41flash/kernels/rocm/ds41_lora.h
+@@ -42,4 +42,14 @@
+                           const float* x, const int32_t* ids, uint32_t slots,
+                           uint32_t m, uint32_t k, float* y, float* t);
+ 
++/* Local performance path: same per-slot result, but the k-reduction is spread
++ * across a 256-thread block and the B expansion is fused into the same launch
++ * (one launch per site instead of two). `t` is accepted for API symmetry and
++ * left unused; use ds41_lora_apply_slots when bit-exact scalar-order output is
++ * required (tests). */
++int ds41_lora_apply_slots_fast(int rank, const float* a, const float* b,
++                               float scale, const float* x, const int32_t* ids,
++                               uint32_t slots, uint32_t m, uint32_t k,
++                               float* y, float* t);
++
+ #endif  // GUFO_MODELS_DEEPSEEK_V41_FLASH_KERNELS_ROCM_DS41_LORA_H_
+--- a/src/models/deepseek41flash/runtime/v41_decode.cpp
++++ b/src/models/deepseek41flash/runtime/v41_decode.cpp
+@@ -1112,7 +1112,7 @@
+   const uint32_t chunk = ds41_lora_batch_ids();
+   for (uint32_t off = 0; off < n; off += chunk) {
+     const uint32_t take = n - off < chunk ? n - off : chunk;
+-    if (ds41_lora_apply_slots((int)site->rank, site->a, site->b, scale,
++    if (ds41_lora_apply_slots_fast((int)site->rank, site->a, site->b, scale,
+                               x + (uint64_t)off * site->k,
+                               ds41_lora_zero_ids(lora), take, site->m, site->k,
+                               y + (uint64_t)off * site->m,
+@@ -1159,7 +1159,7 @@
+   const uint32_t chunk = ds41_lora_batch_ids();
+   for (uint32_t off = 0; off < slots; off += chunk) {
+     const uint32_t take = slots - off < chunk ? slots - off : chunk;
+-    if (ds41_lora_apply_slots((int)site->rank, site->a, site->b, scale,
++    if (ds41_lora_apply_slots_fast((int)site->rank, site->a, site->b, scale,
+                               x + (uint64_t)off * site->k, ids + off, take,
+                               site->m, site->k, y + (uint64_t)off * site->m,
+                               ds41_lora_scratch(lora, kDs41LoraExperts)) != 0)
