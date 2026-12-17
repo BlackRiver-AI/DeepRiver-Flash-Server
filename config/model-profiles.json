@@ -7,11 +7,8 @@
     "to ENGRAM_PATH and adapter=<id> to ADAPTER_<ID>_PATH, both of which the site",
     "configuration sets or the launcher derives from the checkpoint layout.",
     "'validated' states what has actually been measured, not what is intended.",
-    "A profile with experimental=true (Turbo) stays available to the CLI but is",
-    "hidden from the regular Workspace picker until it is promoted.",
-    "Native profiles name the lossless MXFP4/MXFP8 conversion and share the external",
-    "MXFP8 Engram; they are available only when its shards, manifest and required",
-    "runtime capabilities are present."
+    "group/label/summary explain the choices in the Workspace card. Profiles marked",
+    "legacy or experimental stay available to the CLI but are hidden from the picker."
   ],
   "profiles": [
     {
@@ -23,7 +20,10 @@
       "speculative": true,
       "validated": "default path, six-prompt equivalence with serial decode",
       "notes": "The shipped configuration: the checkpoint's own IQ4_NL table.",
-      "backbone": "mixed"
+      "backbone": "mixed",
+      "group": "Standard backbone (quantized, smaller)",
+      "label": "Flash — built-in IQ4_NL Engram",
+      "summary": "Standard quantized backbone with the built-in IQ4_NL Engram, no adapter. Choose 256K or 1M context below."
     },
     {
       "id": "flash-uncensored",
@@ -34,7 +34,10 @@
       "speculative": true,
       "validated": "speculative equals serial on six prompts across three processes",
       "notes": "IQ4_NL Engram plus the rank-1 AtomicChat adapter at strength 1.",
-      "backbone": "mixed"
+      "backbone": "mixed",
+      "group": "Standard backbone (quantized, smaller)",
+      "label": "Flash Uncensored — built-in Engram + LoRA",
+      "summary": "Standard quantized backbone with the built-in IQ4_NL Engram plus the AtomicChat LoRA adapter. Choose 256K or 1M context below."
     },
     {
       "id": "high",
@@ -45,7 +48,10 @@
       "speculative": true,
       "validated": "six prompts executed; 2x cold prefill cost measured",
       "notes": "The external MXFP8 Engram table. Same backbone, no adapter.",
-      "backbone": "mixed"
+      "backbone": "mixed",
+      "group": "Standard backbone (quantized, smaller)",
+      "label": "Flash High — external MXFP8 Engram",
+      "summary": "Standard quantized backbone with the external MXFP8 Engram, no adapter. Choose 256K or 1M context below."
     },
     {
       "id": "high-uncensored",
@@ -56,40 +62,10 @@
       "speculative": true,
       "validated": "each part validated separately; the combination has not been run as a suite",
       "notes": "MXFP8 Engram plus the adapter. Both features act on different tensors.",
-      "backbone": "mixed"
-    },
-    {
-      "id": "native",
-      "name": "DeepRiver-V4.1-Flash-Native",
-      "alias": "blackriver-deepriver-flash-1214",
-      "backbone": "native",
-      "engram": "external",
-      "adapter": "none",
-      "speculative": true,
-      "capabilities": [
-        "native-decode",
-        "native-prefill"
-      ],
-      "validated": "load, greedy answers, wide prefill, vision, adapter tests, 1M-context 10.3K needle: 2026-12-17",
-      "notes": "Original MXFP4 routed / MXFP8 dense / BF16 embed-head / F32 router backbone with the external MXFP8 Engram; uses the compact IQ2_XS DSpark drafter.",
-      "dspark": "compact"
-    },
-    {
-      "id": "native-uncensored",
-      "name": "DeepRiver-V4.1-Flash-Native-Uncensored",
-      "alias": "blackriver-deepriver-flash-1214",
-      "backbone": "native",
-      "engram": "external",
-      "adapter": "uncensored",
-      "speculative": true,
-      "capabilities": [
-        "native-decode",
-        "native-prefill",
-        "native-adapter"
-      ],
-      "validated": "native base + 122 adapter sites executed + vision prompt answered: 2026-12-17",
-      "notes": "Native backbone and Engram plus the existing rank-1 adapter, only if validated on native weights; uses the compact IQ2_XS DSpark drafter.",
-      "dspark": "compact"
+      "backbone": "mixed",
+      "group": "Standard backbone (quantized, smaller)",
+      "label": "Flash High Uncensored — MXFP8 Engram + LoRA",
+      "summary": "Standard quantized backbone with the external MXFP8 Engram plus the AtomicChat LoRA adapter. Choose 256K or 1M context below."
     },
     {
       "id": "native-256k",
@@ -106,7 +82,10 @@
         "native-prefill"
       ],
       "validated": "workspace smoke 2026-12-17: exact 262,144 context, streaming/reasoning/tools/vision; full-length context not validated",
-      "notes": "Native MXFP4 routed / MXFP8 dense / BF16 embed-head / F32 router backbone, external MXFP8 Engram, compact IQ2_XS DSpark drafter; fixed 262,144-token context."
+      "notes": "Native MXFP4 routed / MXFP8 dense / BF16 embed-head / F32 router backbone, external MXFP8 Engram, compact IQ2_XS DSpark drafter; fixed 262,144-token context.",
+      "group": "Native backbone (lossless, best quality)",
+      "label": "Native — 256K context",
+      "summary": "Lossless native MXFP4/MXFP8 backbone, external MXFP8 Engram, compact DSpark, no adapter. Fixed 262,144-token (256K) context."
     },
     {
       "id": "native-1m",
@@ -123,7 +102,10 @@
         "native-prefill"
       ],
       "validated": "workspace smoke 2026-12-17: exact 1,048,576 context, streaming/reasoning/tools/vision; full-length context not validated",
-      "notes": "Native MXFP4 routed / MXFP8 dense / BF16 embed-head / F32 router backbone, external MXFP8 Engram, compact IQ2_XS DSpark drafter; fixed 1,048,576-token context."
+      "notes": "Native MXFP4 routed / MXFP8 dense / BF16 embed-head / F32 router backbone, external MXFP8 Engram, compact IQ2_XS DSpark drafter; fixed 1,048,576-token context.",
+      "group": "Native backbone (lossless, best quality)",
+      "label": "Native — 1M context",
+      "summary": "Lossless native MXFP4/MXFP8 backbone, external MXFP8 Engram, compact DSpark, no adapter. Fixed 1,048,576-token (1M) context."
     },
     {
       "id": "native-uncensored-256k",
@@ -141,7 +123,10 @@
         "native-adapter"
       ],
       "validated": "workspace smoke 2026-12-17: exact 262,144 context, adapter active, streaming/reasoning/tools/vision; full-length context not validated",
-      "notes": "Native backbone and external MXFP8 Engram plus the existing rank-1 AtomicChat uncensored adapter, compact IQ2_XS DSpark drafter; fixed 262,144-token context."
+      "notes": "Native backbone and external MXFP8 Engram plus the existing rank-1 AtomicChat uncensored adapter, compact IQ2_XS DSpark drafter; fixed 262,144-token context.",
+      "group": "Native backbone (lossless, best quality)",
+      "label": "Native Uncensored — 256K context + LoRA",
+      "summary": "Lossless native MXFP4/MXFP8 backbone, external MXFP8 Engram, compact DSpark, plus the AtomicChat LoRA adapter. Fixed 262,144-token (256K) context."
     },
     {
       "id": "native-uncensored-1m",
@@ -159,7 +144,45 @@
         "native-adapter"
       ],
       "validated": "workspace smoke 2026-12-17: exact 1,048,576 context, adapter active, streaming/reasoning/tools/vision; full-length context not validated",
-      "notes": "Native backbone and external MXFP8 Engram plus the existing rank-1 AtomicChat uncensored adapter, compact IQ2_XS DSpark drafter; fixed 1,048,576-token context."
+      "notes": "Native backbone and external MXFP8 Engram plus the existing rank-1 AtomicChat uncensored adapter, compact IQ2_XS DSpark drafter; fixed 1,048,576-token context.",
+      "group": "Native backbone (lossless, best quality)",
+      "label": "Native Uncensored — 1M context + LoRA",
+      "summary": "Lossless native MXFP4/MXFP8 backbone, external MXFP8 Engram, compact DSpark, plus the AtomicChat LoRA adapter. Fixed 1,048,576-token (1M) context."
+    },
+    {
+      "id": "native",
+      "name": "DeepRiver-V4.1-Flash-Native",
+      "alias": "blackriver-deepriver-flash-1214",
+      "backbone": "native",
+      "engram": "external",
+      "adapter": "none",
+      "speculative": true,
+      "capabilities": [
+        "native-decode",
+        "native-prefill"
+      ],
+      "validated": "load, greedy answers, wide prefill, vision, adapter tests, 1M-context 10.3K needle: 2026-12-17",
+      "notes": "Original MXFP4 routed / MXFP8 dense / BF16 embed-head / F32 router backbone with the external MXFP8 Engram; uses the compact IQ2_XS DSpark drafter; legacy CLI profile, hidden from the Workspace picker because the fixed 256K/1M Native profiles supersede it.",
+      "dspark": "compact",
+      "legacy": true
+    },
+    {
+      "id": "native-uncensored",
+      "name": "DeepRiver-V4.1-Flash-Native-Uncensored",
+      "alias": "blackriver-deepriver-flash-1214",
+      "backbone": "native",
+      "engram": "external",
+      "adapter": "uncensored",
+      "speculative": true,
+      "capabilities": [
+        "native-decode",
+        "native-prefill",
+        "native-adapter"
+      ],
+      "validated": "native base + 122 adapter sites executed + vision prompt answered: 2026-12-17",
+      "notes": "Native backbone and Engram plus the existing rank-1 adapter, only if validated on native weights; uses the compact IQ2_XS DSpark drafter; legacy CLI profile, hidden from the Workspace picker because the fixed 256K/1M Native profiles supersede it.",
+      "dspark": "compact",
+      "legacy": true
     },
     {
       "id": "turbo",
