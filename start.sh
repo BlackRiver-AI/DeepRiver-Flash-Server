@@ -159,6 +159,38 @@ for p in doc["profiles"]:
 raise SystemExit(3)
 PYEOF
 }
+profile_caps() {
+  "$PYTHON3" - "$PROFILES_FILE" "$1" <<'PYEOF'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+for p in doc["profiles"]:
+    if p["id"] == sys.argv[2]:
+        print(" ".join(p.get("capabilities", [])))
+        raise SystemExit(0)
+raise SystemExit(3)
+PYEOF
+}
+native_capability() {
+  "$PYTHON3" - "$PROJECT_DIR/config/native-capabilities.json" "$1" <<'PYEOF'
+import json, sys
+try:
+    doc = json.load(open(sys.argv[1]))
+except OSError:
+    print("false"); raise SystemExit(0)
+print("true" if doc.get(sys.argv[2]) is True else "false")
+PYEOF
+}
+native_model_root() {
+  local r="${NATIVE_MODEL_ROOT:-}"
+  if [[ -z "$r" && -n "${MODEL_ROOT:-}" ]]; then
+    r="$(dirname -- "$(dirname -- "$MODEL_ROOT")")/DeepSeek-V4.1-Flash-1214-Native-Lossless"
+  fi
+  printf '%s' "$r"
+}
+native_first_shard() {
+  local r; r="$(native_model_root)"
+  find "$r" -maxdepth 1 -name '*-00001-of-*.gguf' -print 2>/dev/null | sort | head -n1
+}
 profile_path() {
   # engram|adapter -> path, from the site configuration or the checkpoint layout.
   local kind="$1" root="${MODEL_ROOT:-}" p=""
@@ -169,29 +201,49 @@ profile_path() {
     fi
   else
     p="${ADAPTER_UNCENSORED_PATH:-}"
-    if [[ -z "$p" && -n "$root" ]]; then
-      p="$(dirname -- "$root")/lora/DeepSeek-V4.1-Flash-1214-Uncensored-LoRA.gguf"
+    if [[ -z "$p" ]]; then
+      # The adapter ships with the mixed checkpoint, not with the native
+      # backbone; resolve it from MODEL_HOME when that is set.
+      p="${MODEL_HOME:-$(dirname -- "$root")}/lora/DeepSeek-V4.1-Flash-1214-Uncensored-LoRA.gguf"
     fi
   fi
   printf '%s' "$p"
 }
 print_profiles() {
-  "$PYTHON3" - "$PROFILES_FILE" "$(profile_path engram)" "$(profile_path adapter)" <<'PYEOF'
-import json, os, sys
-path, mx, ad = sys.argv[1:4]
+  "$PYTHON3" - "$PROFILES_FILE" "$(profile_path engram)" "$(profile_path adapter)" \
+    "$(native_model_root)" "$(native_first_shard)" "$PROJECT_DIR/config/native-capabilities.json" <<'PYEOF'
+import json, glob, os, sys
+path, mx, ad, native_root, native_first, caps_path = sys.argv[1:7]
 doc = json.load(open(path))
-print(f"{'id':17s} {'engram':9s} {'adapter':11s} {'available':9s} name")
+try:
+    caps = json.load(open(caps_path))
+except OSError:
+    caps = {}
+need = {"native-decode": "decode", "native-prefill": "prefill", "native-adapter": "adapter"}
+
+def availability(p):
+    reasons = []
+    if p.get("backbone", "mixed") == "native":
+        if not native_first:
+            reasons.append(f"needs the native backbone in {native_root}")
+        if not os.path.exists(os.path.join(native_root, "native-manifest.json")):
+            reasons.append("needs native-manifest.json")
+    if p["engram"] == "external" and (not mx or not os.access(mx, os.R_OK)):
+        reasons.append(f"needs {mx or '<engram path not set>'}")
+    if p["adapter"] != "none" and (not ad or not os.access(ad, os.R_OK)):
+        reasons.append(f"needs {ad or '<adapter path not set>'}")
+    for cap in p.get("capabilities", []):
+        if caps.get(need.get(cap, cap)) is not True:
+            reasons.append(f"needs runtime capability {cap}")
+    return reasons
+
+print(f"{'id':17s} {'backbone':8s} {'engram':9s} {'adapter':11s} {'available':9s} name")
 for p in doc["profiles"]:
-    files = []
-    if p["engram"] == "external":
-        files.append(mx)
-    if p["adapter"] != "none":
-        files.append(ad)
-    missing = [f for f in files if not f or not os.access(f, os.R_OK)]
-    print(f"{p['id']:17s} {p['engram']:9s} {p['adapter']:11s} "
-          f"{'yes' if not missing else 'MISSING':9s} {p['name']}")
-    for f in missing:
-        print(f"{'':17s} needs {f or '<path not set>'}")
+    reasons = availability(p)
+    print(f"{p['id']:17s} {p.get('backbone','mixed'):8s} {p['engram']:9s} "
+          f"{p['adapter']:11s} {'yes' if not reasons else 'NO':9s} {p['name']}")
+    for r in reasons:
+        print(f"{'':17s} {r}")
 PYEOF
 }
 if [[ "$LIST_PROFILES" == 1 ]]; then
@@ -208,8 +260,43 @@ if [[ -n "$PROFILE_ID" ]]; then
     exit 2
   fi
   p_alias="$(profile_field "$PROFILE_ID" alias || true)"
+  p_backbone="$(profile_field "$PROFILE_ID" backbone || true)"
+  : "${p_backbone:=mixed}"
   p_engram="$(profile_field "$PROFILE_ID" engram)"
   p_adapter="$(profile_field "$PROFILE_ID" adapter)"
+  if [[ "$p_backbone" == native ]]; then
+    n_root="$(native_model_root)"
+    n_first="$(native_first_shard)"
+    if [[ -z "$n_first" || ! -r "$n_first" ]]; then
+      echo "start.sh: profile '$PROFILE_ID' needs the native backbone shards in $n_root" >&2
+      echo "  build them with scripts/convert-native.sh (see docs/NATIVE.md)" >&2
+      exit 2
+    fi
+    if [[ ! -r "$n_root/native-manifest.json" ]]; then
+      echo "start.sh: profile '$PROFILE_ID' needs $n_root/native-manifest.json (tools/native_manifest.py)" >&2
+      exit 2
+    fi
+    for cap in $(profile_caps "$PROFILE_ID"); do
+      key="${cap#native-}"
+      if [[ "$(native_capability "$key")" != true ]]; then
+        echo "start.sh: profile '$PROFILE_ID' requires runtime capability $cap, which this build has not validated" >&2
+        exit 2
+      fi
+    done
+    MODEL_ROOT="$n_root"
+    FIRST_SHARD="$n_first"
+    export MODEL_ROOT FIRST_SHARD
+    export DS41_NATIVE_BACKBONE=1
+    # Keep the checkpoint's F32 routers instead of the BF16 narrowing.
+    export DS41_F32_ROUTERS=1
+    # The grouped MXFP4 expert kernel takes up to 8 prompt rows per pass; the
+    # native profile caps the pass width until the batched prefill kernel lands.
+    : "${DS41_PREFILL_BATCH:=8}"
+    export DS41_PREFILL_BATCH
+  elif [[ "$p_backbone" != mixed ]]; then
+    echo "start.sh: profile '$PROFILE_ID' has an unknown backbone '$p_backbone'" >&2
+    exit 2
+  fi
   case "$p_engram" in
     embedded) unset DS41_ENGRAM_PATH ;;
     external)

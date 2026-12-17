@@ -1,0 +1,49 @@
+From 2eb2aba460a376ab0add7fe85125dc57420e29ee Mon Sep 17 00:00:00 2001
+From: DeepRiver <dev@blackriver>
+Date: Thu, 17 Dec 2026 09:36:51 +0000
+Subject: [PATCH] feat(native): allow 8-row prefill passes for the grouped
+ MXFP4 path
+
+---
+ src/models/deepseek41flash/engine.cpp      | 11 ++++++++++-
+ src/models/deepseek41flash/runtime/model.h |  2 +-
+ 2 files changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/src/models/deepseek41flash/engine.cpp b/src/models/deepseek41flash/engine.cpp
+index 217a4a4..af933f2 100644
+--- a/src/models/deepseek41flash/engine.cpp
++++ b/src/models/deepseek41flash/engine.cpp
+@@ -32,7 +32,16 @@ std::vector<int> TakeTokens(ds41_tokens* tokens) {
+ }  // namespace
+ 
+ Model::Model(ds41_engine* engine, ModelOptions options)
+-    : engine_(engine), options_(std::move(options)) {}
++    : engine_(engine), options_(std::move(options)) {
++  /* Native MXFP4 experts currently run through the grouped kernel, which takes
++   * up to 8 prompt rows per pass. DS41_PREFILL_BATCH lets a native profile cap
++   * the pass width instead of failing the 2,048-row default. */
++  if (const char* pb = std::getenv("DS41_PREFILL_BATCH")) {
++    const long v = std::strtol(pb, nullptr, 10);
++    if (v >= DS41_MIN_PREFILL_BATCH && v <= DS41_MAX_PREFILL_BATCH)
++      options_.prefill_batch = static_cast<std::uint32_t>(v);
++  }
++}
+ 
+ Model::~Model() {
+   if (engine_ != nullptr) {
+diff --git a/src/models/deepseek41flash/runtime/model.h b/src/models/deepseek41flash/runtime/model.h
+index 73407de..a3dee2a 100644
+--- a/src/models/deepseek41flash/runtime/model.h
++++ b/src/models/deepseek41flash/runtime/model.h
+@@ -51,7 +51,7 @@ struct ds41_engine_options {
+   uint64_t expert_cache_bytes;
+ };
+ 
+-inline constexpr uint32_t DS41_MIN_PREFILL_BATCH = 16;
++inline constexpr uint32_t DS41_MIN_PREFILL_BATCH = 8;
+ inline constexpr uint32_t DS41_DEFAULT_PREFILL_BATCH = 2048;
+ inline constexpr uint32_t DS41_MAX_PREFILL_BATCH = 4096;
+ 
+-- 
+2.53.0
+

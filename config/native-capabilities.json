@@ -1,0 +1,7 @@
+{
+  "schema": "deepriver-native-capabilities-v1",
+  "decode": true,
+  "prefill": false,
+  "adapter": false,
+  "note": "decode=true after the synthetic MXFP4/MXFP8 GEMV tests and bit-exact sample comparison; prefill stays false until a full native model loads and prefills."
+}

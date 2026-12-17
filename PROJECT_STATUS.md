@@ -9,7 +9,10 @@ items say so. Nothing here is a promise.
 
 ## Versions and commits
 
-- **Current stable:** v0.3.0 (`v0.3.0`, branch `main`), 2026-12-15.
+- **Current stable:** v0.3.2 (`v0.3.2`, branch `main`), 2026-12-15.
+- **Development:** `v0.4-dev`, native-precision campaign (unreleased; see
+  `docs/NATIVE.md` and the changelog). Native profiles are present but
+  unavailable until the MXFP4 prefill kernel and validation land.
 - **Previous releases:** v0.2.0 (`v0.2.0`) and v0.1.0 (`v0.1.0`), both rollback targets.
 - **Development branch:** `v0.2-optimization` (equal to `main` at release).
 - **Latest development commit:** run `git log -1`; v0.3.0 is `0985f20`.
@@ -75,6 +78,24 @@ The complete protocol is in `docs/BENCHMARKING.md`; the raw JSON records are in
 5. One HTTP process serves OpenAI and Anthropic APIs on loopback with one
    session, 1,048,576-token native context, optional DSpark and optional BF16
    vision.
+
+## V0.4 native-precision campaign (in progress)
+
+- **Lossless native backbone**: the libosmos v0.31.0 converter (MIT, vendored)
+  writes a 9-shard GGUF with MXFP4 routed experts, MXFP8 dense, BF16
+  embed/head; the existing MXFP8 Engram is reused. A sample of the converted
+  backbone is byte-identical to the publisher's safetensors.
+- **Native decode kernels**: MXFP4 expert GEMV (single, grouped, streamed
+  tables) and MXFP8 dense GEMV. Synthetic tests: single vs grouped bit-exact
+  for MXFP4 at widths 1-8; MXFP4/MXFP8 GEMV match an independent CPU decode.
+- **Profiles**: `native` and `native-uncensored` exist but are unavailable
+  until the backbone, manifest, Engram and capabilities are present. The
+  launcher and Workspace report the exact missing piece.
+- **Streaming**: read-task size and stage rows are tunable; demand-first,
+  split reads, bounded prefetch and prefetch isolation were already present.
+- **Remaining blocker**: no batched MXFP4 prefill kernel. Native prompts run
+  through the grouped 8-row kernel (`DS41_PREFILL_BATCH=8`), correct but slow;
+  full-model native validation is pending the conversion.
 
 ## V0.3 investigation (in progress, no accepted throughput patch yet)
 

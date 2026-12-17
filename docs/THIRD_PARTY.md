@@ -8,6 +8,7 @@ vendored trees.
 | --- | --- | --- | --- |
 | Gufo | `vendor/gufo` | MIT (`vendor/gufo/LICENSE`) | pinned at `adb90a3`, version 0.42.0 |
 | ds41-gufo-extension | reference only, not vendored | MIT | `franzmoca/ds41-gufo-extension` @ `1475651`, version 0.7.0 |
+| libosmos converter | `tools/convert` | MIT (`tools/convert/NOTICE.md`) | v0.31.0, commit `560f1de`; converter only |
 | llama.cpp quantized GEMV/MMQ | `vendor/gufo/src/models/deepseek41flash/kernels/rocm/mmq` | MIT | vendored inside Gufo, see its `VENDOR.md` |
 | DeepSeek V4.1 Flash 1214 weights | local model directory | MIT (`LICENSE` in the model root, `general.license=mit`) | AtomicChat `DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF`, revision `253fc512…` |
 | ICU | system / build sysroot | Unicode License | not redistributed |

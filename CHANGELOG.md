@@ -13,6 +13,54 @@ contributes the patch series in `patches/` and the launcher, preflight,
 benchmark and validation tooling. The checkpoint is AtomicChat's quantization
 of DeepSeek's model.
 
+## [0.4.0-dev] - 2026-12-17 (unreleased)
+
+Native-precision development campaign. Nothing below is a release claim; the
+native profiles stay unavailable until their runtime capabilities pass the
+validation in `docs/VALIDATION.md`.
+
+### Added
+
+- **Lossless native backbone conversion**: libosmos v0.31.0's MIT converter is
+  vendored unchanged (`tools/convert/`) and wrapped by
+  `scripts/convert-native.sh`. It streams bounded HF ranges into a 9-shard GGUF
+  (MXFP4 routed experts, MXFP8 dense, BF16 embed/head) without a second copy of
+  the source checkpoint, and resumes per shard.
+- **Native manifest** (`tools/native_manifest.py`): validates the lossless
+  layout, hashes every shard on request, records the external MXFP8 Engram
+  identity, and writes `native-manifest.json`.
+- **Native model profiles** `native` and `native-uncensored` in
+  `config/model-profiles.json`, gated by `config/native-capabilities.json` and
+  the presence of the backbone, manifest, Engram and adapter. `--list-profiles`
+  prints the reason a profile is unavailable; an unavailable profile refuses to
+  start instead of falling back.
+- **Native decode kernels**: MXFP4 routed-expert decode in the single-slot,
+  grouped and streamed-table expert GEMV, and MXFP8 dense GEMV with a 16-row
+  chunked fallback above the decode width. Loader type validation accepts the
+  native types. `DS41_F32_ROUTERS=1` keeps the checkpoint's F32 routers.
+  Validated synthetically: MXFP4 single-row vs grouped is bit-exact at widths
+  1-8 for gate/up and down, and both MXFP4 and MXFP8 GEMV match an independent
+  CPU decode. A converted tensor sample (expert MXFP4, dense MXFP8, BF16
+  embedding) is byte-identical to the publisher's safetensors.
+- **Workspace integration**: the managed DeepRiver runtime reads availability
+  from the launcher, lists native profiles, and refuses an unavailable profile
+  with its missing files/capabilities before spawning anything.
+- **Streaming tunables**: `DS41_READ_CHUNK_KIB` (256 KiB-8 MiB read tasks,
+  default 1 MiB), `DS41_DEMAND_STAGE_ROWS` and `DS41_PREFETCH_STAGE_ROWS`
+  (8-512 rows) expose the bounded read stages without changing eviction.
+- **Native prefill pass width**: `DS41_PREFILL_BATCH` (8-4096) lets a native
+  profile use the grouped MXFP4 kernel for prompts; the native profile sets 8
+  until a batched prefill kernel exists.
+- Docs: `docs/NATIVE.md`.
+
+### Known limits
+
+- The batched MXFP4 prefill kernel is not implemented: native decode is ready,
+  native prefill is the blocker. The capability file keeps both native profiles
+  unavailable until it lands and is validated.
+- Native adapter equivalence, full-model native correctness and native
+  performance are unmeasured.
+
 ## [0.3.2] - 2026-12-15
 
 - `start.sh` provides the ROCm runtime library path itself. Started from an

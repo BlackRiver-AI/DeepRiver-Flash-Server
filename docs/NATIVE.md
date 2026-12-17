@@ -1,0 +1,95 @@
+# Native-precision backbone (v0.4)
+
+The v0.4 branch adds a second backbone: the official
+`deepseek-ai/DeepSeek-V4.1-Flash-1214` weights, repacked **bit-for-bit** into a
+GGUF split with no additional quantization.
+
+| | Mixed checkpoint (v0.3) | Native (v0.4) |
+| --- | --- | --- |
+| Routed experts | IQ1_M / IQ2_XXS / IQ2_XS | **MXFP4** (E2M1 + E8M0/32) |
+| Dense projections | Q5_K / Q8_0 | **MXFP8** (E4M3 + 32×32 E8M0) |
+| Token embedding / head | Q5_K | **BF16** |
+| Routers / norms | F32 / BF16 | **F32** (kept, not narrowed) |
+| Engram | IQ4_NL embedded or MXFP8 external | **MXFP8 external** (shared) |
+| Backbone size | 128.89 GiB | ~299 GB |
+| Experts | 384 × 40 | 384 × 40 |
+
+"Lossless" means exactly that: the bytes the publisher stored are the bytes
+used, with no second rounding. It does **not** mean the mixed checkpoint and the
+native backbone produce identical logits — they are different stored
+representations of the same trained weights.
+
+## Conversion
+
+The converter is **libosmos v0.31.0**'s `ds4_lossless_gguf.py`, MIT, vendored
+unchanged under `tools/convert/` with its notice. It reads bounded ranges from
+Hugging Face (no full safetensors download) and writes one dense shard plus
+eight expert shards. Each shard is written to `.part` and renamed, so a rerun
+skips finished shards and resumes at the next one.
+
+```sh
+scripts/convert-native.sh              # all shards
+scripts/convert-native.sh --only 1     # dense shard only
+scripts/convert-native.sh --only 5,6   # specific expert shards
+```
+
+Output defaults to
+`/opt/models/DeepSeek-V4.1-Flash-1214-Native-Lossless`
+and needs **~300 GB**; the script refuses to start if the filesystem cannot
+hold it. The existing Unsloth MXFP8 Engram
+(`DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file`, 202,758,032,592 bytes,
+type 43, `[256, 768022850]`) is reused, never modified.
+
+After conversion:
+
+```sh
+python3 tools/native_manifest.py \
+  --dir  ".../DeepSeek-V4.1-Flash-1214-Native-Lossless" \
+  --engram ".../DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file" --hash
+```
+
+The manifest records every shard's size and SHA-256, the tensor inventory, the
+Engram identity, and fails on any shape/type that does not match the lossless
+layout (40 layers, 384 experts, MXFP4 experts, MXFP8 dense, BF16 embed/head).
+
+## Runtime support in this branch
+
+| Piece | State |
+| --- | --- |
+| GGUF type table, row/offset math, loader acceptance | implemented |
+| MXFP4 routed-expert decode GEMV (single and grouped, streamed tables) | implemented; needs full-model validation |
+| MXFP8 dense decode GEMV (16-row chunks above the decode width) | implemented; needs full-model validation |
+| BF16 embedding/head | uses the existing BF16 paths |
+| F32 routers | `DS41_F32_ROUTERS=1` keeps them; no BF16 narrowing |
+| MXFP4 batched prefill kernel | not implemented; native prompts run through the grouped 8-row kernel (`DS41_PREFILL_BATCH=8`), correct but slow |
+| Native adapter equivalence | **not validated**; `native-uncensored` stays unavailable |
+
+Because the batched MXFP4 prefill kernel is missing, a native profile caps the
+prefill pass at 8 rows; that path is correct but far below the mixed checkpoint's
+prefill rate. Until the capability file says otherwise, the native profiles are
+listed by `./start.sh --list-profiles` with **NO** and an explicit reason. They
+refuse to start rather than fall back to the mixed checkpoint. The capability
+file `config/native-capabilities.json` is the single switch used by the
+launcher; do not set it to true until the full-model checks in
+`docs/VALIDATION.md` pass.
+
+## Using a native profile once available
+
+```sh
+./start.sh --list-profiles
+./start.sh --profile native --wait
+```
+
+The profile selects the native backbone, the external MXFP8 Engram, F32
+routers, and the same 1M context, DSpark, vision, tools and prompt cache as the
+mixed profiles. Cache identity includes the backbone manifest, Engram hash,
+adapter hash and strength, so a cache from the mixed checkpoint is never
+restored into a native session.
+
+## Storage and rollback
+
+* Native backbone: ~299 GB (9 shards).
+* Engram: 202.76 GB, shared with the `high` profiles.
+* Mixed checkpoint: untouched.
+* Delete the native directory to reclaim ~299 GB; the four v0.3 profiles keep
+  working and `v0.3.2` remains the rollback tag.

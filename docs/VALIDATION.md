@@ -553,3 +553,23 @@ tools/stats.py --from-log logs/deepriver.log
 Expect the warm medians to land inside the ranges in section 4 only if the
 expert cache has settled. The first few requests after a long prefill run at
 about 55–75% of steady state while the cache settles after a process start; see [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+
+## 13. v0.4 native-precision validation
+
+Synthetic validation is not full-model validation. The table records which
+layer of evidence exists.
+
+| Check | Result |
+| --- | --- |
+| Converted tensor sample vs Hugging Face bytes (MXFP4 expert, MXFP8 dense, BF16 embedding) | **exact** (`tools/verify_native_sample.py`) |
+| MXFP4 single-row vs grouped expert GEMV, widths 1-8, gate/up and down | **bit-exact** (`expert_verify_bench_test`, new MXFP4 cases) |
+| MXFP8 dense GEMV vs independent CPU decode | **pass** (`deepseek41flash_native_gemv_test`) |
+| MXFP4 expert GEMV vs independent CPU decode | **pass** (same test) |
+| Full native model load | pending the conversion |
+| Native prefill (8-row passes) | pending |
+| Native serial vs speculative equality | pending |
+| Native adapter equivalence | pending |
+
+The capability file `config/native-capabilities.json` has `decode: true` after
+the three checks above; `prefill` and `adapter` stay false until the full-model
+checks run, so the native profiles remain unavailable and cannot fall back.
