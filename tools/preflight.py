@@ -232,19 +232,42 @@ def main(argv=None):
         report["problems"].append(f"model root not found: {model_root}")
         return finish(report, args, EXIT_MODEL)
 
-    manifest_path = os.path.join(PROJECT, "config", "model-manifest.json")
-    with open(manifest_path, encoding="utf-8") as f:
-        manifest = json.load(f)
+    native = os.environ.get("DS41_NATIVE_BACKBONE") == "1"
+    if native:
+        # The native backbone has its own manifest; the mixed checkpoint's
+        # optional documents (README, metrics, LICENSE) do not apply to it.
+        native_manifest = os.path.join(model_root, "native-manifest.json")
+        if not os.path.isfile(native_manifest):
+            report["problems"].append(f"missing native manifest: {native_manifest}")
+            return finish(report, args, EXIT_MODEL)
+        with open(native_manifest, encoding="utf-8") as f:
+            nm = json.load(f)
+        for shard in nm.get("shards", []):
+            path = os.path.join(model_root, shard["name"])
+            if not os.path.isfile(path) or os.path.getsize(path) != shard["bytes"]:
+                report["problems"].append(f"{shard['name']} is missing or has the wrong size")
+        engram = os.environ.get("DS41_ENGRAM_PATH") or setting("ENGRAM_MXFP8_PATH", "")
+        if engram and os.path.getsize(engram) != nm.get("engram", {}).get("bytes"):
+            report["problems"].append("MXFP8 Engram size does not match the native manifest")
+        if report["problems"]:
+            return finish(report, args, EXIT_MODEL)
+    else:
+        manifest_path = os.path.join(PROJECT, "config", "model-manifest.json")
+        with open(manifest_path, encoding="utf-8") as f:
+            manifest = json.load(f)
 
-    # 1. Files.
-    file_problems, file_notes = check_files(manifest, os.path.dirname(model_root), args.hash_mode)
-    report["problems"].extend(file_problems)
-    report["notes"].extend(file_notes)
-    if file_problems:
-        return finish(report, args, EXIT_MODEL)
+        # 1. Files.
+        manifest_root = setting("MODEL_HOME", "") or os.path.dirname(model_root)
+        file_problems, file_notes = check_files(manifest, manifest_root, args.hash_mode)
+        report["problems"].extend(file_problems)
+        report["notes"].extend(file_notes)
+        if file_problems:
+            return finish(report, args, EXIT_MODEL)
 
-    # 2. Layout + architecture compatibility.
-    if not args.skip_compat:
+    # 2. Layout + architecture compatibility. The native backbone has its own
+    # manifest and tensor inventory (tools/native_manifest.py); the mixed
+    # checkpoint's checker does not apply.
+    if not args.skip_compat and not native:
         compat_args = ["--model-root", model_root]
         if dspark:
             compat_args += ["--dspark", dspark]

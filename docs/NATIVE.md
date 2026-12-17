@@ -93,3 +93,19 @@ restored into a native session.
 * Mixed checkpoint: untouched.
 * Delete the native directory to reclaim ~299 GB; the four v0.3 profiles keep
   working and `v0.3.2` remains the rollback tag.
+
+## First native validation (2026-12-17)
+
+The lossless backbone (9 shards, 278.46 GiB, 1042 tensors) loaded with the
+external MXFP8 Engram and answered a greedy prompt correctly:
+
+```
+text: Paris   finish: stop
+prefill_ms 8257.7 for 17 prompt tokens, decode_ms 658.3 for 1 token
+expert cache 32.00 GiB safe: 32.4% route hits, 1736 MiB read/token
+```
+
+That is a cold 32 GiB cache over a 268.95 GiB expert set: correctness is
+established, throughput is not representative. A maximum-cache warm run is the
+next measurement; the batched MXFP4 prefill kernel is still the main
+performance gap.

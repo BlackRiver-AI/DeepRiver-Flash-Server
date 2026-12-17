@@ -1,0 +1,32 @@
+From 42d229bfb2c6f5cca3bd7bf73e092d43aeb265e0 Mon Sep 17 00:00:00 2001
+From: DeepRiver <dev@blackriver>
+Date: Thu, 17 Dec 2026 11:02:41 +0000
+Subject: [PATCH] feat(native): accept MXFP8 indexer query projection
+
+---
+ src/models/deepseek41flash/runtime/model_data.cpp | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/models/deepseek41flash/runtime/model_data.cpp b/src/models/deepseek41flash/runtime/model_data.cpp
+index c4b6269..70800ce 100644
+--- a/src/models/deepseek41flash/runtime/model_data.cpp
++++ b/src/models/deepseek41flash/runtime/model_data.cpp
+@@ -1159,8 +1159,13 @@ static void weights_validate_layout(const ds41_weights* w) {
+                     DS41_N_INDEXER_HEAD_DIM);
+     }
+     if (ds41_layer_is_index_source(il)) {
+-      tensor_expect(l->indexer_attn_q_b, DS41_TENSOR_BF16, 2, DS41_N_LORA_Q,
+-                    index_q_dim);
++      /* Native lossless builds keep this projection in MXFP8; the mixed
++       * builds use BF16. Both run the type-aware linear path. */
++      tensor_expect_dims(l->indexer_attn_q_b, 2, DS41_N_LORA_Q, index_q_dim, 0);
++      if (l->indexer_attn_q_b->type != DS41_TENSOR_BF16 &&
++          l->indexer_attn_q_b->type != DS41_TENSOR_MXFP8)
++        tensor_reject(l->indexer_attn_q_b,
++                      "has an unsupported indexer query type");
+       tensor_expect(l->indexer_proj, DS41_TENSOR_BF16, 2, DS41_N_EMBD,
+                     DS41_N_INDEXER_HEAD);
+     }
+-- 
+2.53.0
+

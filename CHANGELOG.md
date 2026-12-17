@@ -56,9 +56,11 @@ validation in `docs/VALIDATION.md`.
 
 ### Known limits
 
-- The batched MXFP4 prefill kernel is not implemented: native decode is ready,
-  native prefill is the blocker. The capability file keeps both native profiles
-  unavailable until it lands and is validated.
+- The native backbone loads, prefills and decodes correctly (first smoke:
+  `Paris`, finish stop) with the grouped 16-row MXFP4 path and the external
+  MXFP8 Engram. The batched MXFP4 prefill kernel is not implemented, so native
+  prefill is slow; the native profiles are available for validation but not
+  advertised as production-speed.
 - Native adapter equivalence, full-model native correctness and native
   performance are unmeasured.
 

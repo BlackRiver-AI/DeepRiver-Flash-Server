@@ -196,6 +196,11 @@ profile_path() {
   local kind="$1" root="${MODEL_ROOT:-}" p=""
   if [[ "$kind" == engram ]]; then
     p="${ENGRAM_MXFP8_PATH:-}"
+    if [[ -z "$p" && -n "${MODEL_HOME:-}" ]]; then
+      # The table sits beside the checkpoint directories, whatever the
+      # selected backbone's depth.
+      p="$(dirname -- "$MODEL_HOME")/DeepSeek-V4.1-Flash-1214-engram-MXFP8/DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file"
+    fi
     if [[ -z "$p" && -n "$root" ]]; then
       p="$(dirname -- "$(dirname -- "$root")")/DeepSeek-V4.1-Flash-1214-engram-MXFP8/DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file"
     fi
