@@ -105,7 +105,16 @@ prefill_ms 8257.7 for 17 prompt tokens, decode_ms 658.3 for 1 token
 expert cache 32.00 GiB safe: 32.4% route hits, 1736 MiB read/token
 ```
 
-That is a cold 32 GiB cache over a 268.95 GiB expert set: correctness is
-established, throughput is not representative. A maximum-cache warm run is the
-next measurement; the batched MXFP4 prefill kernel is still the main
-performance gap.
+A maximum-cache run (97.49 GiB granted, 32K context) measured:
+
+```
+request 1: 2.79 tok/s decode, prefill 4597.9 ms for 16 tokens
+request 2: 3.89 tok/s decode (16 prompt tokens cached, prefill 0 ms)
+expert cache: 83.5% route hits, 722.83 MiB read/token, 294 ms host wait/token
+```
+
+Correctness is established; performance is not. Native decode is limited by
+the MXFP4 GEMV and by streaming 723 MiB/token through a 36% resident expert set,
+and native prefill by the 16-row grouped passes. A batched MXFP4 prefill kernel
+and a faster MXFP4 GEMV are the next performance work, not a correctness
+prerequisite.

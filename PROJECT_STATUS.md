@@ -12,7 +12,7 @@ items say so. Nothing here is a promise.
 - **Current stable:** v0.3.2 (`v0.3.2`, branch `main`), 2026-12-15.
 - **Development:** `v0.4-dev`, native-precision campaign (unreleased; see
   `docs/NATIVE.md` and the changelog). Native profiles are present but
-  unavailable until the MXFP4 prefill kernel and validation land.
+  unavailable until the batched MXFP4 prefill kernel lands.
 - **Previous releases:** v0.2.0 (`v0.2.0`) and v0.1.0 (`v0.1.0`), both rollback targets.
 - **Development branch:** `v0.2-optimization` (equal to `main` at release).
 - **Latest development commit:** run `git log -1`; v0.3.0 is `0985f20`.
@@ -93,9 +93,14 @@ The complete protocol is in `docs/BENCHMARKING.md`; the raw JSON records are in
   launcher and Workspace report the exact missing piece.
 - **Streaming**: read-task size and stage rows are tunable; demand-first,
   split reads, bounded prefetch and prefetch isolation were already present.
-- **Remaining blocker**: no batched MXFP4 prefill kernel. Native prompts run
-  through the grouped 8-row kernel (`DS41_PREFILL_BATCH=8`), correct but slow;
-  full-model native validation is pending the conversion.
+- **Native full-model validation (2026-12-17)**: the 278.46 GiB backbone
+  loaded and answered correctly with the external 202.76 GB MXFP8 Engram.
+  Maximum cache (97.49 GiB): 83.5% route hits, 722.83 MiB read/token, 3.89 tok/s
+  decode, 0 ms cache-restored prefill. Cold 32 GiB: 32.4% hits, 1.5 tok/s.
+- **Remaining blocker**: no batched MXFP4 prefill kernel (native prompts use
+  16-row grouped passes) and the MXFP4 GEMV is ~3x slower than the IQ2 paths.
+  Native-uncensored is still gated on adapter equivalence; 1M native is
+  unmeasured.
 
 ## V0.3 investigation (in progress, no accepted throughput patch yet)
 

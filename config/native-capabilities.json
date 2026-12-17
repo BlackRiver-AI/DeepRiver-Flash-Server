@@ -3,5 +3,5 @@
   "decode": true,
   "prefill": true,
   "adapter": false,
-  "note": "Enabled for the v0.4 full-model validation run; revert to false if the load or prefill check fails."
+  "note": "Validated 2026-12-17: native backbone loads and answers (97.49 GiB cache, 83.5% hits, 3.89 tok/s warm). Prefill uses 16-row grouped passes; the batched MXFP4 kernel is still pending. native-adapter remains false until adapter equivalence is measured."
 }

@@ -60,7 +60,9 @@ validation in `docs/VALIDATION.md`.
   `Paris`, finish stop) with the grouped 16-row MXFP4 path and the external
   MXFP8 Engram. The batched MXFP4 prefill kernel is not implemented, so native
   prefill is slow; the native profiles are available for validation but not
-  advertised as production-speed.
+  advertised as production-speed. Measured with a 97.49 GiB cache: 83.5% route
+  hits, 722.83 MiB read/token, 3.89 tok/s decode; a 32 GiB cold run gave 32.4%
+  hits and 1.5 tok/s.
 - Native adapter equivalence, full-model native correctness and native
   performance are unmeasured.
 
