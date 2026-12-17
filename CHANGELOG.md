@@ -13,7 +13,7 @@ contributes the patch series in `patches/` and the launcher, preflight,
 benchmark and validation tooling. The checkpoint is AtomicChat's quantization
 of DeepSeek's model.
 
-## [0.4.0-dev] - 2026-12-17 (campaign V: zero-1-bit Turbo rebuilt and measured)
+## [0.4.0] - 2026-12-17 (campaign V: zero-1-bit Turbo rebuilt and measured)
 
 ### Zero-1-bit Turbo rebuild
 - Preserved the legacy Turbo manifest, recipe, evaluation results and native
@@ -47,7 +47,7 @@ of DeepSeek's model.
   ARCHITECTURE, NATIVE, STREAMING, TURBO, VALIDATION, BENCHMARKING, OPERATIONS
   and model profiles.
 
-## [0.4.0-dev] - 2026-12-17 (campaign IV: streaming waves, MXFP8 dense, adaptive DSpark)
+## [0.4.0] - 2026-12-17 (campaign IV: streaming waves, MXFP8 dense, adaptive DSpark)
 
 ### Engine
 - **MXFP8 dense matrix-core path** (GGUF type 43): native MXFP8 dense weights
@@ -75,7 +75,7 @@ of DeepSeek's model.
   140 GiB budget). No checkpoint written: disk capacity is insufficient beside
   existing checkpoints; Turbo stays experimental CLI-only.
 
-## [0.4.0-dev] - 2026-12-17 (campaign III + Turbo candidate)
+## [0.4.0] - 2026-12-17 (campaign III + Turbo candidate)
 
 ### Native finalization
 
@@ -121,7 +121,7 @@ of DeepSeek's model.
   reached**; limits identified (cache misses/ranking, no MXFP8 dense GEMM,
   DSpark verification compute).
 
-## [0.4.0-dev] - 2026-12-17 (unreleased)
+## [0.4.0] - 2026-12-17 (unreleased)
 
 Native-precision development campaign. Nothing below is a release claim; the
 native profiles stay unavailable until their runtime capabilities pass the
@@ -176,7 +176,7 @@ validation in `docs/VALIDATION.md`.
 - Native adapter equivalence, full-model native correctness and native
   performance are unmeasured.
 
-## [0.4.0-dev] - 2026-12-17 (campaign II)
+## [0.4.0] - 2026-12-17 (campaign II)
 
 - Branchless E2M1 decode in the MXFP4 expert kernels (nibble LUT + float sign
   bit): 4.9x faster single-row gate/up, 3.6x down, still bit-exact. Native

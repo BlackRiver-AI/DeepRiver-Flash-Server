@@ -9,7 +9,7 @@ A local, OpenAI-compatible inference server that runs the complete DeepSeek V4.1
 [![ROCm 7.15](https://img.shields.io/badge/ROCm-7.15-ED1C24)](https://rocm.docs.amd.com/)
 [![gfx1151](https://img.shields.io/badge/GPU-gfx1151-1F6FEB)](#hardware-measured)
 [![Model](https://img.shields.io/badge/model-DeepSeek%20V4.1%20Flash%201214-4B32C3)](#model-configuration)
-[![Version](https://img.shields.io/badge/version-v0.4.0--dev-blue)](#status)
+[![Version](https://img.shields.io/badge/version-v0.4.0-success)](#status)
 
 DeepRiver is not a new inference engine. It is the upstream Gufo engine at a pinned commit, a 25-patch series that makes that engine load and serve this exact checkpoint (and its lossless native backbone) correctly, a custom quantization and streaming toolchain, and the operational tooling needed to run it reproducibly on one machine. The HIP kernels, the model architecture, the DSpark drafter algorithm, the vision tower and the model weights are upstream and third-party work; the patch series, the launcher, the preflight/budget/bench tooling and the validation and benchmark campaigns are BlackRiver's.
 
@@ -65,9 +65,9 @@ Estimated allocation for the measured configuration (1,048,576-token context, on
 
 ## Status
 
-Validated means a recorded run with captured evidence in this repository; it does not mean "should work". Stable release results are kept for v0.3.2 (`main`); development results are from `v0.4-dev`.
+Validated means a recorded run with captured evidence in this repository; it does not mean "should work". Stable v0.4.0 results are on `main`; the historical v0.3.2 release results remain below, and `v0.4-dev` stays public for follow-up development.
 
-### Stable v0.3.2 (main)
+### Stable v0.3.2 (previous release)
 
 | Capability | Status | Evidence / limit |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ Validated means a recorded run with captured evidence in this repository; it doe
 | 1M context | allocated only | `--context 1048576` is accepted and the KV is sized for it; retrieval quality beyond 32K tokens is **not** fully validated |
 | Sampled decoding under speculation | not proven | at temperature 0.8 with seed 42 the RNG streams differ from non-speculative decoding; distributional equivalence is **not** established |
 
-### Development v0.4-dev (unreleased)
+### Stable v0.4.0 (main) and continuing v0.4-dev
 
 Measured on the reference machine:
 
@@ -1222,7 +1222,7 @@ If you reference this work, cite the repository (replace `<owner>/<repo>` with t
                   on a single 128 GB gfx1151 machine},
   author       = {{BlackRiver}},
   year         = {2026},
-  version      = {v0.4.0-dev},
+  version      = {v0.4.0},
   note         = {Expert streaming, SSD-backed Engram, DSpark speculative
                   decoding and persistent prompt caching for the full
                   232 GiB checkpoint. MIT licence; model weights not included.},

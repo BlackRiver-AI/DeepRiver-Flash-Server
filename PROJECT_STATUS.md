@@ -1,7 +1,7 @@
 # Project status
 
 - **Repository:** <https://github.com/BlackRiver-AI/DeepRiver-Flash-Server>
-- **Release:** <https://github.com/BlackRiver-AI/DeepRiver-Flash-Server/releases/tag/v0.2.0>
+- **Release:** <https://github.com/BlackRiver-AI/DeepRiver-Flash-Server/releases/tag/v0.4.0>
 - **Issues:** <https://github.com/BlackRiver-AI/DeepRiver-Flash-Server/issues>
 
 Always-current summary. Measurements are from the reference machine; unmeasured
@@ -9,13 +9,15 @@ items say so. Nothing here is a promise.
 
 ## Versions and commits
 
-- **Current stable:** v0.3.2 (`v0.3.2`, branch `main`), 2026-12-15.
-- **Development:** `v0.4-dev` (public branch, unpublished release), native
-  precision + advanced streaming + MXFP8 matrix cores + experimental zero-1-bit
-  Turbo rebuild. See `docs/NATIVE.md`, `docs/STREAMING.md`, `docs/TURBO.md`,
-  `reports/0025-campaign-iv-handoff.md` and the changelog.
-- **Previous releases:** v0.2.0 (`v0.2.0`) and v0.1.0 (`v0.1.0`), both rollback targets; `main` remains v0.3.2.
-- **Development branch:** `v0.4-dev` (kept public for independent review); feature branches remain as archived history.
+- **Current stable:** v0.4.0 (`v0.4.0`, branch `main`), 2026-12-17, including
+  Native/Native-Uncensored profiles, compact DSpark, streaming/adaptive-DSpark
+  changes, MXFP8 matrix cores and the experimental zero-1-bit Turbo build.
+- **Development:** `v0.4-dev` (public branch kept open for independent review
+  after v0.4.0). See `docs/NATIVE.md`, `docs/STREAMING.md`, `docs/TURBO.md`,
+  `reports/0025-campaign-iv-handoff.md`, `reports/0026-zero1bit-turbo-handoff.md`
+  and the changelog.
+- **Previous releases:** v0.3.2 (`v0.3.2`), v0.2.0 (`v0.2.0`) and v0.1.0 (`v0.1.0`), preserved as rollback targets.
+- **Development branch:** `v0.4-dev` (kept public for independent review; v0.4.0 released from it on `main`); feature branches remain as archived history.
 - **Latest development commit:** run `git log -1`.
 - **Engine:** upstream Gufo 0.42.0, commit
   `adb90a3618869d27ec94d10908324d899527f7b2`, plus patches 0001-0025.
