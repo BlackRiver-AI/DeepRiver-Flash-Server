@@ -8,7 +8,7 @@ other Strix Halo work that were considered and where they landed.
 **Attribution.** The engine, the HIP kernels, the 40-layer decoder, the MoE and
 attention paths, the Engram kernels, the DSpark algorithm and the vision tower
 are upstream Gufo 0.42.0 (MIT, commit
-`adb90a3618869d27ec94d10908324d899527f7b2`). DeepRiver wrote patches 0001–0006
+`adb90a3618869d27ec94d10908324d899527f7b2`). DeepRiver wrote patches 0001–0025
 and nothing in the kernel set beyond the two additions named below
 (`ds41_v41_matmul_bf16_batch` in 0002 and the type template plus `bf16` flag in
 0004). No upstream file was rewritten wholesale; `scripts/prepare-source.sh`

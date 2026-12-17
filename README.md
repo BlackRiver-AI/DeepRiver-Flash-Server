@@ -631,7 +631,9 @@ g++ -O3 -march=native -std=c++17 -I/tmp/ggml-src/include \
   tools/turbo/brquant.cpp /tmp/ggml-build/src/libggml-base.a \
   -pthread -lm -ldl -o /tmp/brquant
 # 2. capture activation imatrix (single-token calibration decode)
-DS41_IMATRIX_DUMP=/tmp/imatrix.json bin/gufo-extensions/ds41_load_probe \
+cmake --build build/out --target deepseek41flash_load_probe --parallel 8
+DS41_IMATRIX_DUMP=/tmp/imatrix.json \
+  build/out/extensions/build/deepseek41flash/build/ds41_load_probe \
   "$NATIVE_OUT"/DeepSeek-V4.1-Flash-1214-Lossless-MXFP4-MXFP8-00001-of-00009.gguf \
   --decode "$CALIB_IDS" --stream-experts --expert-cache-bytes 34359738368
 # 3. plan a zero-1-bit recipe and assemble only from local checkpoints
@@ -1177,7 +1179,7 @@ If you reference this work, cite the repository (replace `<owner>/<repo>` with t
                   on a single 128 GB gfx1151 machine},
   author       = {{BlackRiver}},
   year         = {2026},
-  version      = {v0.3.0},
+  version      = {v0.4.0-dev},
   note         = {Expert streaming, SSD-backed Engram, DSpark speculative
                   decoding and persistent prompt caching for the full
                   232 GiB checkpoint. MIT licence; model weights not included.},
