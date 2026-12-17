@@ -34,6 +34,7 @@ validation in `docs/VALIDATION.md`.
   the presence of the backbone, manifest, Engram and adapter. `--list-profiles`
   prints the reason a profile is unavailable; an unavailable profile refuses to
   start instead of falling back.
+- **BF16 host row decode** for the native token embedding (the host decoder had no BF16 case).
 - **Native decode kernels**: MXFP4 routed-expert decode in the single-slot,
   grouped and streamed-table expert GEMV, and MXFP8 dense GEMV with a 16-row
   chunked fallback above the decode width. Loader type validation accepts the

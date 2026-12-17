@@ -1,12 +1,13 @@
-From a2eb486af2afd59b747237eec005ca1b9ab7b7ed Mon Sep 17 00:00:00 2001
+From 82c81d619aa0bb1f6a9ba1c382db4fe3b75b7590 Mon Sep 17 00:00:00 2001
 From: DeepRiver <dev@blackriver>
 Date: Thu, 17 Dec 2026 09:38:21 +0000
 Subject: [PATCH] perf(streaming): tunable read chunk and stage rows
 
 ---
  src/models/deepseek41flash/runtime/expert_store.cpp | 10 ++++++++++
+ src/models/deepseek41flash/runtime/v41_decode.cpp   |  7 +++++++
  src/runtime/hip/expert_stream/store.cpp             | 12 +++++++++++-
- 2 files changed, 21 insertions(+), 1 deletion(-)
+ 3 files changed, 28 insertions(+), 1 deletion(-)
 
 diff --git a/src/models/deepseek41flash/runtime/expert_store.cpp b/src/models/deepseek41flash/runtime/expert_store.cpp
 index 5e443e0..c1146ae 100644
@@ -29,6 +30,24 @@ index 5e443e0..c1146ae 100644
    owner->store = gufo::expert_stream::Store::Create(layout, policy);
    if (!owner->store)
      return nullptr;
+diff --git a/src/models/deepseek41flash/runtime/v41_decode.cpp b/src/models/deepseek41flash/runtime/v41_decode.cpp
+index bfb5fda..ef625d5 100644
+--- a/src/models/deepseek41flash/runtime/v41_decode.cpp
++++ b/src/models/deepseek41flash/runtime/v41_decode.cpp
+@@ -119,6 +119,13 @@ bool dequant_row(uint32_t type, const uint8_t* src, float* out, uint32_t n) {
+     case DS41_TENSOR_F32:
+       memcpy(out, src, n * sizeof(float));
+       return true;
++    case DS41_TENSOR_BF16:
++      /* Native checkpoints store the token embedding in BF16. */
++      for (uint32_t i = 0; i < n; i++) {
++        uint32_t bits = (uint32_t)read_u16(src + 2 * i) << 16;
++        memcpy(out + i, &bits, sizeof(bits));
++      }
++      return true;
+     case DS41_TENSOR_Q8_0:
+       for (uint32_t b = 0; b < n / 32; b++, src += 34) {
+         const float d = half_to_float(read_u16(src));
 diff --git a/src/runtime/hip/expert_stream/store.cpp b/src/runtime/hip/expert_stream/store.cpp
 index 439509b..0130628 100644
 --- a/src/runtime/hip/expert_stream/store.cpp
