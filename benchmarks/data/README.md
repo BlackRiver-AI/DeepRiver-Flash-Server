@@ -36,6 +36,7 @@ files are the source of truth.
 | `20261218-v05-long-agent-native.json` | Native 256K 4-turn agent workload over a 32K shared document |
 | `20261218-v05-spec-equivalence-native.json` | Native + LoRA greedy speculative vs serial equivalence (4 prompts, byte-identical) |
 | `20261218-v05-features-{flash,native-lora,turbo,high-uncensored}.json` | v0.5 capability feature suites (Turbo 9/10 tool-format limitation) |
+| `20261218-pr12-construct-hook.json` | PR #12 DEEPRIVER_CONSTRUCT validation summary (thinking on/off, tools, vision, cache isolation, failure modes) |
 
 ## Protocol
 

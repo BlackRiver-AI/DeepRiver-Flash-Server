@@ -280,6 +280,13 @@ are parsed as `/completion` would.
 Request `{"messages": [...], "tools": [...]}`. Response `{"prompt": "<rendered>"}`
 with the checkpoint's own chat template. No generation.
 
+When `DEEPRIVER_CONSTRUCT` points to a readable, non-empty text file, the
+rendered prompt prepends that text to the initial system block (after the
+`Reasoning Effort` line when thinking is enabled, or as the initial system
+block when thinking is off); unset renders the stock prompt. A set but
+unreadable or empty file returns HTTP 400 `invalid_prompt`. `/apply-template`
+shows the exact prompt that chat requests will use.
+
 ---
 
 ## 5. `POST /v1/messages` (Anthropic)

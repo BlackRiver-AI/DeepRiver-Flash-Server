@@ -1,0 +1,59 @@
+{
+  "measured_at": "2026-12-18",
+  "protocol": "DeepRiver v0.5.0 + patches/0005-deepseek-construct-hook.patch; mixed Flash DeepRiver-V4.1-Flash, 60 GiB explicit cache, 32K context, DSpark + vision, greedy, thinking per case; construct files ALPHA-9472 and BETA-5183; baseline has DEEPRIVER_CONSTRUCT unset",
+  "results": {
+    "baseline": {
+      "template_off_chars": 52,
+      "template_on_chars": 152,
+      "marker_off_answer": "I don\u2019t have a validation codeword to share.",
+      "marker_on_completion_tokens": 256,
+      "marker_on_reasoning_only": true,
+      "tools": "get_weather {\"city\":\"Paris\"}",
+      "vision": "Blue.",
+      "cache_probe_prompt_tokens": 317,
+      "cache_first_cached_tokens": 0,
+      "cache_second_cached_tokens": 317
+    },
+    "construct_a": {
+      "marker": "CONSTRUCT-ALPHA-9472",
+      "template_off_chars": 202,
+      "template_on_chars": 292,
+      "template_tools_off_chars": 1319,
+      "template_system_off_chars": 205,
+      "template_system_on_chars": 1412,
+      "marker_off_answer": "CONSTRUCT-ALPHA-9472",
+      "marker_off_prompt_tokens": 62,
+      "marker_on_answer": "CONSTRUCT-ALPHA-9472",
+      "marker_on_prompt_tokens": 87,
+      "marker_on_reasoning_len": 1723,
+      "tools": "get_weather {\"city\":\"Paris\"}",
+      "tools_prompt_tokens": 310,
+      "vision": "Blue",
+      "vision_prompt_tokens": 233,
+      "cache_probe_prompt_tokens": 354,
+      "cache_first_cached_tokens": 0,
+      "cache_second_cached_tokens": 354
+    },
+    "construct_b": {
+      "marker": "CONSTRUCT-BETA-5183",
+      "template_off_chars": 202,
+      "template_on_chars": 292,
+      "marker_off_answer": "CONSTRUCT-BETA-5183",
+      "marker_off_prompt_tokens": 59,
+      "marker_on_answer": "CONSTRUCT-BETA-5183",
+      "marker_on_prompt_tokens": 84,
+      "tools": "get_weather {\"city\":\"Paris\"}",
+      "tools_prompt_tokens": 307,
+      "vision": "Blue",
+      "vision_prompt_tokens": 230,
+      "cache_probe_prompt_tokens": 351,
+      "cache_first_cached_tokens": 0,
+      "cache_second_cached_tokens": 351
+    },
+    "failure_modes": {
+      "missing_file": "/apply-template and /v1/chat/completions HTTP 400 invalid_prompt: DEEPRIVER_CONSTRUCT is set but its file cannot be read",
+      "empty_file": "/apply-template and /v1/chat/completions HTTP 400 invalid_prompt: DEEPRIVER_CONSTRUCT file is empty"
+    },
+    "existing_tests": "deepseek41flash_chat_template_test 38 cases, 0 failures; all other extension tests pass with DEEPRIVER_CONSTRUCT unset; publication gate passes"
+  }
+}

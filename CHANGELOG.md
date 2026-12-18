@@ -13,6 +13,20 @@ contributes the four-patch series in `patches/` and the launcher, preflight,
 benchmark and validation tooling. The checkpoint is AtomicChat's quantization
 of DeepSeek's model.
 
+## [Unreleased]
+
+### Added
+- **Optional `DEEPRIVER_CONSTRUCT` prompt hook (PR #12, contributed by
+  @DravenRayne).** `patches/0005-deepseek-construct-hook.patch` reads a text
+  file named by the `DEEPRIVER_CONSTRUCT` environment variable once per process
+  and prepends its contents to the initial system block: after the Reasoning
+  Effort line when thinking is enabled, or as the initial system block when
+  thinking is off. Unset keeps the stock render unchanged; a set but
+  unreadable or empty file fails loudly with HTTP 400 `invalid_prompt`.
+  Validated on v0.5.0 with thinking on/off, tool calling, vision, cache
+  isolation across default/construct-A/construct-B restarts and the existing
+  chat-template/unit suite.
+
 ## [0.5.0] - 2026-12-18 (Gufo 0.43.0 migration)
 
 ### Changed

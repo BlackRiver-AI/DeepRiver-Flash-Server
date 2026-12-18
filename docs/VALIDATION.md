@@ -614,3 +614,27 @@ for the full decision record, bugs found and raw measurements.
 Memory planner additions: 256 MiB EngramRowCache, 9.5 GiB worst-case 16K-row
 wide prefill scratch, ~0.22 GiB F16 LoRA factors when selected; workspace
 profile resolves the Flash expert cache to 63.01 GiB (flash-uncensored, 1M context); native-256k resolves 64.80 GiB; high-uncensored start.sh smoke resolved 67.78 GiB; maximum profile at 1M context for Flash resolves 73.76 GiB.
+
+## 19. Optional `DEEPRIVER_CONSTRUCT` prompt hook (PR #12, 2026-12-18)
+
+Patch `0005-deepseek-construct-hook.patch` (contributed by @DravenRayne) adds an
+optional process-wide construct/policy block to the DeepSeek V4.1 chat
+formatter. Validation used the v0.5.0 build plus patch 0005 on mixed Flash
+(model `DeepRiver-V4.1-Flash`, 60 GiB explicit cache, 32K context, DSpark and
+vision enabled):
+
+| Check | Result |
+| --- | --- |
+| Patch apply, manifests, build, existing tests | **pass**: 5 patches apply, publication gate passes; `chat_template_test` 38 cases and all other extension tests pass with `DEEPRIVER_CONSTRUCT` unset |
+| Unchanged default | **pass**: unset renders the stock prompt (e.g. thinking-off user prompt 52 chars, thinking-on 152 chars; `/apply-template` matches the baseline); stock marker question answers no validation codeword |
+| Thinking off + construct | **pass**: file text appears in the initial system block (`<｜System｜><construct>\n\n…`); live response returns `CONSTRUCT-ALPHA-9472` |
+| Thinking on + construct | **pass**: construct follows the `Reasoning Effort` line (`<｜System｜>Reasoning Effort: 75…\n\n<construct>…`); live response returns `CONSTRUCT-ALPHA-9472` with a reasoning trace |
+| Tool calling + construct | **pass**: tools prompt follows construct with blank-line separation; request returns `get_weather` with valid JSON arguments `{"city":"Paris"}` |
+| Vision + construct | **pass**: image request returns `Blue`; construct is part of the prompt prefix and vision expansion still works |
+| System message + construct | **pass**: construct precedes an existing system message (`system_off`/`system_on` templates render in the expected order) |
+| Cache isolation | **pass**: after baseline cached the probe prompt, construct A first request had `cached_tokens=0` (354 prompt tokens) and its repeat reused 354; construct B first had `0` (351 tokens) and its repeat reused 351; A/B prompts did not reuse baseline or each other |
+| Unreadable/empty file | **pass**: missing path returns HTTP 400 `invalid_prompt` `DEEPRIVER_CONSTRUCT is set but its file cannot be read: …`; empty file returns HTTP 400 `DEEPRIVER_CONSTRUCT file is empty: …` on both `/apply-template` and chat completions |
+| `DEEPRIVER_CONSTRUCT` lifecycle | **pass**: read once per process; restart required to change contents; cache identity follows rendered tokens/prompt selection |
+
+Status: **pass**.
+

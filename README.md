@@ -819,6 +819,32 @@ Keep these paths absolute: the file is sourced by `start.sh` but parsed rather t
 
 The full key reference is in `docs/OPERATIONS.md`. Two settings deserve emphasis: `CACHE_RAM_BYTES` is explicit because the engine's `auto` would take half of free RAM and starve the expert cache, and `MEMORY_PROFILE=maximum` is a ceiling-free policy that still resolves against live memory.
 
+### Custom construct prompt (`DEEPRIVER_CONSTRUCT`)
+
+The chat formatter supports an optional process-wide system block without
+replacing the compiled DeepSeek V4.1 template (patch `0005`, contributed by
+@DravenRayne in PR #12). Point `DEEPRIVER_CONSTRUCT` at a readable, non-empty
+text file; `start.sh` exports it from the configuration environment, or pass it
+in the server environment:
+
+```sh
+DEEPRIVER_CONSTRUCT=/opt/deepriver/construct.txt ./start.sh --yes --wait
+```
+
+At the first chat render the file is read once and its trailing newlines are
+trimmed. The text is prepended to the initial system block: after the
+`Reasoning Effort` line when thinking is enabled, or as the initial system
+block when thinking is off. Existing system messages and tool definitions follow
+after it with blank-line separation. When the variable is unset or empty, the
+rendered prompt is byte-for-byte the stock output.
+
+The file is cached for the lifetime of the server process: restart the server
+to pick up edits. If the variable is set but the path is unreadable or the file
+is empty, requests fail loudly with HTTP 400 `invalid_prompt` naming the
+problem. Construct text participates in the rendered prompt tokens, so prompt
+caches for different construct contents are isolated from each other and from
+the stock prompt; `/apply-template` shows the exact rendered prompt.
+
 ### Memory budgeting
 
 The preflight prints the resolved plan before anything is loaded:

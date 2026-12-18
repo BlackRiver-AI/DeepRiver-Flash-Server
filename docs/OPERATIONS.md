@@ -46,6 +46,7 @@ stay quoted.
 | `STOP_TIMEOUT` | `120` | seconds before SIGKILL in `stop.sh` |
 | `LOAD_TIMEOUT` | `900` | `--wait` readiness timeout |
 | `EXTRA_ARGS` | empty | appended verbatim to the server command |
+| `DEEPRIVER_CONSTRUCT` | empty | optional path to a text file read once per process and prepended to the initial system block by the chat formatter; unset uses the stock prompt; unreadable/empty fails with HTTP 400 |
 
 An environment variable of the same name wins over the file. A role file can
 also set `DEEPRIVER_BASE_CONFIG` to inherit the reviewed defaults and override a
