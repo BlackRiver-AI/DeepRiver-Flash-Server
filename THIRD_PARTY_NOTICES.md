@@ -14,7 +14,7 @@ uncommitted `deps/sysroot`.
 
 | Component | Relationship | Licence | Pin / version | Included here? |
 | --- | --- | --- | --- | --- |
-| Gufo | Inference engine: decoder, HIP kernels, expert streaming, DSpark, prompt cache, scheduler, tokenizer, HTTP server | MIT | `adb90a3618869d27ec94d10908324d899527f7b2`, version 0.42.0 | Yes, as the `vendor/gufo` submodule; patched at build time |
+| Gufo | Inference engine: decoder, HIP kernels, expert streaming, DSpark, prompt cache, scheduler, tokenizer, HTTP server | MIT | `b4ffa663343bc76d565d554a91a4985e8fe005e7`, version 0.43.0 | Yes, as the `vendor/gufo` submodule; patched at build time |
 | Gufo DeepSeek V4.1 Flash extension (`src/models/deepseek41flash`) | Adapted V4.1 engine, kernels, expert store, DSpark, vision and tools, already part of upstream Gufo | MIT | Gufo credits the extension at `235c69c58511f8053d11a1f8cf68f6b5d85c7060`, version 0.7.0 | Yes, inside `vendor/gufo`; this is the tree the DeepRiver patches modify |
 | libosmos (mrsirg97-rgb) | Lossless safetensors→GGUF converter, vendored byte-for-byte; reference for native MXFP4/MXFP8 streaming techniques | MIT | `560f1de`, v0.31.0 | Yes: `tools/convert/ds4_lossless_gguf.py` with `tools/convert/NOTICE.md`; no engine code copied |
 | franzmoca/ds41-gufo-extension | Secondary reference for DeepSeek V4.1 experiments | MIT | `1475651c776495cb5017b7adb26a0575f303a4aa`, version 0.7.0 | **No.** Not vendored, not checked out, not built. DeepRiver copies no code from it. |
@@ -81,9 +81,12 @@ validation scripts and the documentation in this repository. It does not cover
 the vendored engine, the model, the quantization, ROCm, the build toolchain or
 any dependency listed above.
 
-The two files added by patch 0001, `runtime/shard_layout.h` and
+The files added by patch 0002, `runtime/shard_layout.h` and
 `runtime/shard_layout.cpp`, plus `tests/shard_layout_test.cpp`, are BlackRiver
-work and contain no copied third-party code.
+work and contain no copied third-party code. The new tests/probes registered in
+patch 0001/0003 (`tests/native_gemv_test.cpp`, `tests/expert_verify_bench_test.cpp`,
+`tests/mmq_typed_test.cpp`, `tools/probe/gemv_bench.cpp`) are also BlackRiver
+work.
 
 ## MIT licence text: Gufo
 

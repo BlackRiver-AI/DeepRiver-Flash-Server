@@ -4,11 +4,11 @@
 # reimplement the inference kernels. Everything below is recorded so a build
 # is reproducible and attributable.
 upstream=https://github.com/gufo-org/gufo.git
-commit=adb90a3618869d27ec94d10908324d899527f7b2
-version=0.42.0
-commit_date=2026-12-14T21:14:52+00:00
+commit=b4ffa663343bc76d565d554a91a4985e8fe005e7
+version=0.43.0
+commit_date=2026-12-17T13:58:54+00:00
 license=MIT
 reference_extension=https://github.com/franzmoca/ds41-gufo-extension
 reference_extension_commit=1475651c776495cb5017b7adb26a0575f303a4aa
 reference_extension_version=0.7.0
-notes=Upstream Gufo already carries DeepSeek V4.1 Flash, DSpark and vision on gfx1151 (gufo-org/gufo#1640). The extension is kept only as a secondary reference for experiments; DeepRiver pins upstream Gufo.
+notes=Upstream Gufo v0.43.0 already carries DeepSeek V4.1 Flash, DSpark, vision, request-scoped LoRA, streaming expert reads and wide prefill on gfx1151. DeepRiver keeps the lossless native backbone, external MXFP8 Engram, shard discovery, MXFP8 dense kernels, sub-expert wave overlap, Engram identity/IO stats, activation imatrix and Turbo tooling on this base. The extension remains a secondary reference for experiments.

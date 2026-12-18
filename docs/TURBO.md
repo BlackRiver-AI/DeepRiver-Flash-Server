@@ -1,5 +1,7 @@
 # DeepRiver-V4.1-Flash-Turbo — hardware-aware quantization
 
+> **v0.5 note.** Turbo was re-measured on upstream Gufo 0.43.0 with the four-patch BlackRiver series; the checkpoint is unchanged (all 384 experts, zero-1-bit plan, activation imatrix, hardlinked native dense shard). v0.5 results and the experimental status are in `reports/0028-v05-gufo-043-migration.md` and `docs/VALIDATION.md`.
+
 Turbo is a **candidate** profile for the Strix Halo 128 GB reference machine.
 It keeps the lossless native backbone's dense weights, routers, norms,
 embedding and head (the native MXFP8/BF16/F32 shard is hardlinked unchanged),

@@ -161,6 +161,25 @@ def test_model_accounting():
               "accounting adds up")
 
 
+def test_v05_budget_constants():
+    check(abs(memory_budget.ENGRAM_ROW_CACHE_GIB - 0.25) < 1e-9,
+          "Engram row cache 256 MiB reserved")
+    check(memory_budget.WIDE_PREFILL_SCRATCH_GIB == 9.5,
+          "16K wide prefill scratch reserved")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "adapter.gguf")
+        tensors = [
+            ("blk.0.attn_output_b.weight.lora_a", [8192, 1], 0),
+            ("blk.0.attn_output_b.weight.lora_b", [1, 5120], 0),
+            ("blk.0.ffn_down_exps.weight.lora_a", [2304, 1, 384], 0),
+        ]
+        write_gguf(path, tensors, [("adapter.type", 8, str_kv("lora"))])
+        got = memory_budget.adapter_factor_bytes([path])
+        full = sum(t["nbytes"] for t in gguf_inspect.inspect(path)["tensors"])
+        want = full // 2 + int(memory_budget.LORA_SCRATCH_GIB * memory_budget.GIB)
+        check(got == want, "LoRA adapter F16 factor reservation")
+
+
 def test_dspark_converter():
     """Converter fuses 128 per-expert tensors into the engine's 3-D layout and
     maps top-level shared tensors without prefixing blk.N."""
@@ -226,6 +245,7 @@ def main():
     test_profiles()
     test_env_parser()
     test_model_accounting()
+    test_v05_budget_constants()
     if failures:
         for f in failures:
             print(f"FAIL  {f}")

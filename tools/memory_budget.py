@@ -4,8 +4,9 @@
 Computes, before anything is loaded, what a run needs:
 
   device-resident dense weights + routers + compressed KV (full context)
-  + prefill/score workspaces + optional DSpark + optional vision
-  + Engram staging + host overhead + RAM prompt cache + host headroom
+  + prefill/score workspaces + 16K wide-prefill scratch + optional DSpark
+  + optional vision + optional LoRA adapter factors + Engram staging
+  + 256 MiB Engram row cache + host overhead + RAM prompt cache + host headroom
 
 and what is left for the streamed expert cache. Two independent ceilings are
 applied and the smaller wins:
@@ -56,8 +57,16 @@ INDEX_ROW_BYTES = N_INDEXER_HEAD_DIM // 2 + N_INDEXER_HEAD_DIM // 32  # 68
 GTT_RESERVE_GIB = 2.0        # keep GPU allocations away from the hard limit
 HOST_OVERHEAD_GIB = 1.0      # process, tokenizer, queues, page tables
 ENGRAM_STAGING_GIB = 0.06    # pinned double buffers for 2048-token batches
+ENGRAM_ROW_CACHE_GIB = 0.25  # EngramRowCache: 256 MiB host row cache (engram_row_cache.h)
+# Wide prefill extra scratch beyond the narrow 2048-row batch: upstream maps
+# up to 16,384 rows on demand (v41_decode.cpp: ~9,358 MiB at 32K context,
+# ~9,406 MiB at 256K, ~9,574 MiB at 1M). Reserve the worst case so a long
+# prompt does not take it out of RuntimeAdmission headroom.
+WIDE_PREFILL_SCRATCH_GIB = 9.5
+WIDE_PREFILL_BATCH = 16384
 VISION_SCRATCH_GIB = 0.5     # encoder activations up to 1024 image tokens
 DSPARK_EXTRA_GIB = 0.5       # draft head (Q2) + per-batch verification scratch
+LORA_SCRATCH_GIB = 0.008     # 8 MiB margin over 16-byte aligned factors
 
 
 def compress_ratio(layer: int) -> int:
@@ -160,11 +169,40 @@ def model_accounting(model_root: str) -> dict:
     }
 
 
+def adapter_factor_bytes(paths: list[str]) -> int:
+    """Resident factor bytes for registered text LoRA adapters.
+
+    Gufo keeps each factor in FP16 when every value fits (FitsHalf) and in
+    FP32 otherwise (runtime/lora/device_lora.cpp). For the shipped rank-1
+    AtomicChat adapter all 244 factors fit, so the file's 439 MiB of F32
+    tensors become about 230 MiB of resident device memory. Budget F32 factors
+    at half size plus 8 MiB alignment/scratch; F16 files are already exact and
+    unknown types stay at full size.
+    """
+    total = 0
+    for path in paths:
+        info = inspect(path)
+        for t in info["tensors"]:
+            name = t.get("name", "")
+            if not (name.endswith(".lora_a") or name.endswith(".lora_b")):
+                continue
+            kind = t.get("type")
+            if kind == "F32":
+                total += t["nbytes"] // 2
+            else:
+                total += t["nbytes"]
+    if paths:
+        total += int(LORA_SCRATCH_GIB * GIB)
+    return total
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--model-root", required=True)
     ap.add_argument("--dspark")
     ap.add_argument("--mmproj")
+    ap.add_argument("--lora", action="append", default=[],
+                    help="registered text LoRA GGUF adapter; repeatable")
     ap.add_argument("--context", type=int, default=1048576)
     ap.add_argument("--sessions", type=int, default=1)
     ap.add_argument("--prefill-batch", type=int, default=2048)
@@ -193,18 +231,28 @@ def main(argv=None):
     # indexer score buffer (capped at 256 MiB by the engine) and a 1 GiB
     # device reserve: the engine's own kExpertHeadroomBytes plus rows.
     scratch_bytes = (1 * GIB) + int(args.prefill_batch * 0.6 * MIB) + (256 * MIB)
+    # Upstream maps the extra rows of a 16K-row wide prompt on demand; when
+    # the default batch is already 16K rows no extra wide allocation exists.
+    pb = args.prefill_batch or 2048
+    wide_scale = max(0.0, min(1.25, (WIDE_PREFILL_BATCH - pb) /
+                               (WIDE_PREFILL_BATCH - 2048))) if pb < WIDE_PREFILL_BATCH else 0.0
+    wide_scratch = int(WIDE_PREFILL_SCRATCH_GIB * GIB * wide_scale)
     dspark_bytes = 0
     if args.dspark:
         dspark_bytes = inspect(args.dspark)["tensor_bytes"] + int(DSPARK_EXTRA_GIB * GIB)
     vision_bytes = 0
     if args.mmproj:
         vision_bytes = inspect(args.mmproj)["tensor_bytes"] + int(VISION_SCRATCH_GIB * GIB)
+    adapter_bytes = adapter_factor_bytes(args.lora)
     engram_staging = int(ENGRAM_STAGING_GIB * GIB)
+    engram_row_cache = int(ENGRAM_ROW_CACHE_GIB * GIB)
     host_overhead = int(HOST_OVERHEAD_GIB * GIB)
 
     device_fixed = (acct["resident_dense_bytes"] + router_bytes + kv_bytes
-                    + scratch_bytes + dspark_bytes + vision_bytes + engram_staging)
-    host_fixed = device_fixed + args.cache_ram_bytes + host_overhead
+                    + scratch_bytes + wide_scratch + dspark_bytes + vision_bytes
+                    + adapter_bytes)
+    host_fixed = (device_fixed + engram_staging + engram_row_cache
+                  + args.cache_ram_bytes + host_overhead)
 
     headroom_gib, cap_gib = PROFILES[args.profile]
     if args.profile == "safe":
@@ -267,11 +315,17 @@ def main(argv=None):
              "gib": kv_bytes / GIB, "kind": "device"},
             {"label": "prefill + score workspace", "gib": scratch_bytes / GIB,
              "kind": "device"},
+            {"label": "wide prefill scratch (16K rows, transient)", "gib": wide_scratch / GIB,
+             "kind": "device"},
             {"label": "DSpark drafter + draft head", "gib": dspark_bytes / GIB,
              "kind": "device"},
             {"label": "vision projector + scratch", "gib": vision_bytes / GIB,
              "kind": "device"},
+            {"label": f"LoRA adapter factors ({len(args.lora)} file(s))", "gib": adapter_bytes / GIB,
+             "kind": "device"},
             {"label": "Engram staging (pinned)", "gib": engram_staging / GIB,
+             "kind": "host"},
+            {"label": "Engram row cache (256 MiB)", "gib": engram_row_cache / GIB,
              "kind": "host"},
             {"label": "RAM prompt cache", "gib": args.cache_ram_bytes / GIB,
              "kind": "host"},
@@ -291,8 +345,11 @@ def main(argv=None):
             "headroom_gib": headroom / GIB,
             "kv_bytes_per_token": kv_bytes_per_token(),
             "scratch_gib": scratch_bytes / GIB,
+            "wide_scratch_gib": wide_scratch / GIB,
             "dspark_gib": dspark_bytes / GIB,
             "vision_gib": vision_bytes / GIB,
+            "adapter_gib": adapter_bytes / GIB,
+            "engram_row_cache_gib": engram_row_cache / GIB,
             "ram_cache_gib": args.cache_ram_bytes / GIB,
         },
         "expert_cache": {

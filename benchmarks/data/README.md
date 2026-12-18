@@ -26,6 +26,17 @@ files are the source of truth.
 | `features.json` | - | features | the capability verification matrix |
 | `20261215-025726-v0.2-dspark-on.json`, `20261215-030013-v0.2-dspark-on.json` | `v0.2-dspark-on` | calibration | nothing: superseded calibration runs from before the phase split. They interleaved prefill and decode in one session, so their decode figures are cold. Kept for completeness, never cited. |
 
+### v0.5 migration records (2026-12-18)
+
+| file | answers |
+| --- | --- |
+| `20261218-v05-flash.json`, `20261218-v05-native.json`, `20261218-v05-turbo.json` | final Gufo 0.43.0 candidate profile benchmarks (code/prose/reasoning/ocean128/agent/prefill4096; same flags/85 GiB cache as the v0.4.1 reruns) |
+| `20261218-v05-needle-native-{32k,64k,128k-256k,1m}.json` | Native long-context single-fact retrieval (depths 0.1/0.5/0.9 where noted) |
+| `20261218-v05-cache-restore-native.json` | Native 32K prompt disk-cache restoration before and after server restart |
+| `20261218-v05-long-agent-native.json` | Native 256K 4-turn agent workload over a 32K shared document |
+| `20261218-v05-spec-equivalence-native.json` | Native + LoRA greedy speculative vs serial equivalence (4 prompts, byte-identical) |
+| `20261218-v05-features-{flash,native-lora,turbo,high-uncensored}.json` | v0.5 capability feature suites (Turbo 9/10 tool-format limitation) |
+
 ## Protocol
 
 - Decode: 2 warm-up runs discarded, then 6 measured runs, 128 generated

@@ -1,0 +1,38 @@
+{
+  "measured_at": "2026-12-18T00:54:37+0000",
+  "protocol": "one unique code per probe, greedy, thinking disabled",
+  "found": 3,
+  "total": 3,
+  "results": [
+    {
+      "requested_tokens": 65536,
+      "depth": 0.1,
+      "code": "QX-ADF094",
+      "answer": "QX-ADF094",
+      "found": true,
+      "prompt_tokens": 65143,
+      "ttft_s": 68.53632759599714,
+      "total_s": 70.6465114110033
+    },
+    {
+      "requested_tokens": 65536,
+      "depth": 0.5,
+      "code": "QX-157972",
+      "answer": "QX-157972",
+      "found": true,
+      "prompt_tokens": 65144,
+      "ttft_s": 86.03695766802412,
+      "total_s": 89.4546619830071
+    },
+    {
+      "requested_tokens": 65536,
+      "depth": 0.9,
+      "code": "QX-1384EC",
+      "answer": "QX-1384EC",
+      "found": true,
+      "prompt_tokens": 65145,
+      "ttft_s": 69.22740928799612,
+      "total_s": 71.65555130600114
+    }
+  ]
+}

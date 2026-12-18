@@ -1,5 +1,7 @@
 # Benchmarking
 
+> **v0.5 note.** The v0.5 migration used the same `benchmarks/profile_bench.py` workload set as the v0.4.1 comparison runs (code/prose/reasoning/ocean/agent/prefill at 32K context, greedy, thinking disabled, 85 GiB explicit expert cache) plus the long-context needle, multi-turn agent and cache-restoration probes recorded in `benchmarks/data/20261218-v05-*.json` and `reports/0028-v05-gufo-043-migration.md`. The v0.2/v0.3 protocol below remains the historical baseline protocol.
+
 How the published numbers were produced, how to reproduce each one, and the
 rules that keep them honest.
 
@@ -315,7 +317,7 @@ One JSON file per campaign run:
     "timestamp": "2026-12-15T03:02:22+0000",
     "git_commit": "<40 hex>",
     "git_describe": "<tag>-<n>-g<sha>[-dirty]",
-    "engine_version": ["gufo version 0.42.0-deepriver (adb90a3…)"],
+    "engine_version": ["gufo version 0.43.0-deepriver (b4ffa66…)"],
     "engine_binary_sha256": "<64 hex>",
     "model_manifest_sha256": "<64 hex of config/model-manifest.json>",
     "server_cmdline": "<the running server's /proc/<pid>/cmdline>",
@@ -452,7 +454,7 @@ campaign records when you want a number other people can reproduce.
 ## 8. Reporting template
 
 ```
-build:         gufo 0.42.0-deepriver (adb90a3…) + patches 0001-0027
+build:         gufo 0.43.0-deepriver (b4ffa66…) + patches 0001-0004
 binary sha256: <64 hex>
 profile/cache: maximum, <n> GiB (<n> % of the 123.00 GiB routed experts)
 context:       1048576, sessions 1

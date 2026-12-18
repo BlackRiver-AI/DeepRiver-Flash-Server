@@ -9,9 +9,9 @@ A local, OpenAI-compatible inference server that runs the complete DeepSeek V4.1
 [![ROCm 7.15](https://img.shields.io/badge/ROCm-7.15-ED1C24)](https://rocm.docs.amd.com/)
 [![gfx1151](https://img.shields.io/badge/GPU-gfx1151-1F6FEB)](#hardware-measured)
 [![Model](https://img.shields.io/badge/model-DeepSeek%20V4.1%20Flash%201214-4B32C3)](#model-configuration)
-[![Version](https://img.shields.io/badge/version-v0.4.1-success)](#status)
+[![Version](https://img.shields.io/badge/version-v0.5.0-success)](#status)
 
-DeepRiver is not a new inference engine. It is the upstream Gufo engine at a pinned commit, a 25-patch series that makes that engine load and serve this exact checkpoint (and its lossless native backbone) correctly, a custom quantization and streaming toolchain, and the operational tooling needed to run it reproducibly on one machine. The HIP kernels, the model architecture, the DSpark drafter algorithm, the vision tower and the model weights are upstream and third-party work; the patch series, the launcher, the preflight/budget/bench tooling and the validation and benchmark campaigns are BlackRiver's.
+DeepRiver is not a new inference engine. It is the upstream Gufo engine at a pinned commit, a four-patch series on Gufo 0.43.0 that makes that engine load and serve this exact checkpoint (and its lossless native backbone) correctly, a custom quantization and streaming toolchain, and the operational tooling needed to run it reproducibly on one machine. The HIP kernels, the model architecture, the DSpark drafter algorithm, the vision tower and the model weights are upstream and third-party work; the patch series, the launcher, the preflight/budget/bench tooling and the validation and benchmark campaigns are BlackRiver's.
 
 ---
 
@@ -61,11 +61,27 @@ Estimated allocation for the measured configuration (1,048,576-token context, on
 | RAM prompt cache | 4.00 | host |
 | **Measured GPU device use** | **107,494 MiB of 114,688 MiB** | device total |
 
+The table above is the historical v0.2 measured example. v0.5 preflight adds
+the 256 MiB EngramRowCache, up to 9.5 GiB wide-prefill scratch and LoRA factor
+reservations before resolving the cache from live memory (73.76 GiB maximum /
+63.01 GiB workspace at 1M context on this machine; see Performance).
+
 ---
 
 ## Status
 
-Validated means a recorded run with captured evidence in this repository; it does not mean "should work". Stable v0.4.1 results are on `main`; the historical v0.3.2 release results remain below, and `v0.4-dev` stays public for follow-up development.
+Validated means a recorded run with captured evidence in this repository; it does not mean "should work". Stable v0.5.0 results are on `main`; v0.4.1/v0.4.0 remain rollback tags, and the historical v0.3.2 release results remain below.
+
+### Stable v0.5.0 (main) — Gufo 0.43.0 migration
+
+- **Engine base:** upstream Gufo 0.43.0 (`b4ffa663343bc76d565d554a91a4985e8fe005e7`, 51 commits) plus the four-patch BlackRiver series `patches/0001`–`0004`. Clean `prepare-source.sh`, clean `BUILD_TESTS=1 scripts/build.sh`, all engine tests and the publication gate pass.
+- **Preserved features:** native MXFP4/MXFP8 decode + wide prefill, compact IQ2_XS DSpark, adaptive depth/margin/residency, sub-expert streaming waves and readiness rescan, deterministic 8 MiB lookahead, external MXFP8 Engram with SHA-256 cache identity, shard discovery, MXFP8 dense GEMV/matrix-core/indexer, Engram I/O stats, activation imatrix and Turbo tooling. All 384 experts, original checkpoints and precision remain untouched; no weights were downloaded or rebuilt.
+- **Adopted upstream:** request-scoped text LoRA (`--lora`, `--lora-scaled`, request `lora` array, `/lora-adapters`, per-selection cache identity) replaces the retired custom LoRA runtime; upstream 16K partial-mapped wide prefill and burst expert reads replace the old custom wide prewarm; template/tokenizer v2 fixes are active.
+- **Request-scoped LoRA validation:** two registered adapter IDs, scales 0/0.5/1, subset and combined selections, streaming, cache-identity isolation, concurrency, `/lora-adapters` POST/GET and HTTP 400 validation pass on the Native lossless checkpoint with external Engram and compact DSpark.
+- **Long context (Native, 256K/1M profiles):** single-fact retrieval passed at 32K (3/3 depths 0.1/0.5/0.9), 64K (3/3), 128K (1/1), 256K (1/1; 260,529 tokens in 297.2 s = 876.5 tok/s) and `1M (1/1; 1,042,076 tokens, TTFT 1,653.9 s = 630.1 tok/s, 1,656.3 s total, answer found)`. Disk prompt-cache restoration restored 31,830/31,833 tokens (40.3 MB) in 5.65 s after a full server restart; a 4-turn 32K-token shared-document agent workload reused 31,857–31,963 live cached tokens per turn.
+- **Performance (same host/flags, 85 GiB explicit cache, vs v0.4.1 re-measured):** `Flash 32.38 code / 23.37 prose / 36.13 reasoning / 30.93 ocean / 16.4 agent / 378 cold 4K prefill (warm repeat 767.5); Native 10.74 / 5.98 / 7.58 / 5.64 / 4.14 / 258.7; Turbo 25.61 / 14.49 / 17.60 / 15.44 / 10.44 / 534.4 tok/s`. v0.4.0 published baselines: Flash 30.82 code / Turbo 23.25 / Native 10.42 tok/s.
+- **Memory planner/launcher:** `tools/memory_budget.py` reserves the 256 MiB `EngramRowCache`, 9.5 GiB worst-case 16K wide scratch and ~0.22 GiB F16 adapter factors; `start.sh` translates uncensored profiles to `--lora` and passes `--lora` to preflight; all 8 standard profiles + experimental Turbo remain available and Workspace 6.13.135's `start.sh --profile` contract is preserved without closing the open app or cloudflared tunnel.
+- **Known limits:** development throughput targets (Flash 40+, Turbo 30–40, Native 12–15 tok/s) are not all reached; Turbo remains experimental (tool-format generation can fail); 1M validation is a single depth-0.5 needle, not general long-context quality; sampled speculative distributional equivalence remains unproven.
 
 ### Stable v0.3.2 (previous release)
 
@@ -83,7 +99,7 @@ Validated means a recorded run with captured evidence in this repository; it doe
 | 1M context | allocated only | `--context 1048576` is accepted and the KV is sized for it; retrieval quality beyond 32K tokens is **not** fully validated |
 | Sampled decoding under speculation | not proven | at temperature 0.8 with seed 42 the RNG streams differ from non-speculative decoding; distributional equivalence is **not** established |
 
-### Stable v0.4.1 (main) and continuing v0.4-dev
+### Stable v0.4.1 (rollback tag) and v0.4 history
 
 Measured on the reference machine:
 
@@ -122,7 +138,7 @@ Experimental / development targets (not guaranteed):
 | HIP compiler | AMD clang 23.0.0git (rocm/llvm-project 8f497e0) |
 | Build toolchain | CMake 4.2.3, Ninja 1.13.2, Rust 1.100.1, Python 3.14.4 |
 
-Every benchmark in this README was taken on this machine with the full 1M context, one session, `--stream-experts`, an expert cache resolved from live memory (95,907,853,231 B = 89.3 GiB in the configuration reported below), `PREFILL_BATCH=2048`, `--think auto --reasoning-effort auto`, DSpark enabled where stated, and `MEMORY_PROFILE=maximum`.
+Historical v0.1–v0.4 benchmarks in this README were taken on this machine with the full 1M context, one session, `--stream-experts`, an expert cache resolved from live memory (95,907,853,231 B = 89.3 GiB in the v0.2 configuration), `PREFILL_BATCH=2048`, `--think auto --reasoning-effort auto`, DSpark enabled where stated, and `MEMORY_PROFILE=maximum`. The v0.5 comparison benchmarks use 32,768 context and an explicit 85 GiB cache for apples-to-apples comparison with the v0.4.1 reruns; v0.5 production preflight additionally reserves wide-prefill scratch, the Engram row cache and adapter factors (see `reports/0028-v05-gufo-043-migration.md`).
 
 ---
 
@@ -185,13 +201,13 @@ Model repositories and revisions:
 
 - Quantized build: [AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) at revision `253fc5128d161f8824a2f3a52f7335dfdf71685f`. The publisher moved this IQ2_XXS + IQ4_NL variant off the main branch; use the pinned revision, not `main`, and do not substitute the Q3_K Engram release.
 - Model family: [DeepSeek on Hugging Face](https://huggingface.co/deepseek-ai). The architecture, weights and the DeepSeek licence are DeepSeek's; this repository distributes none of them.
-- Engine: [gufo-org/gufo](https://github.com/gufo-org/gufo) at `adb90a3618869d27ec94d10908324d899527f7b2`.
+- Engine: [gufo-org/gufo](https://github.com/gufo-org/gufo) at `b4ffa663343bc76d565d554a91a4985e8fe005e7`.
 
 ---
 
 ## Architecture
 
-DeepRiver is a thin product layer over the Gufo `gfx1151` engine. `start.sh` and `stop.sh` are operator entry points; the engine does all model work. The patch series changes one engine concern (content-based shard/Engram discovery) and adds four narrowly scoped fixes plus one instrumentation patch; it adds no kernels of its own.
+DeepRiver is a thin product layer over the Gufo `gfx1151` engine. `start.sh` and `stop.sh` are operator entry points; the engine does all model work. Upstream Gufo 0.43.0 supplies the base kernels, request-scoped LoRA, 16K partial-mapped wide prefill and template/tokenizer fixes; the four BlackRiver patches add the native MXFP8 dense/indexer/logit-margin kernels, content-based shard/Engram discovery and F32 routers, sub-expert streaming waves/lookahead/stats/imatrix and the 16-worker burst store, plus DSpark BF16/adaptive depth, Engram SHA-256 identity, lazy vision and the wide-prefill policy.
 
 ### (a) Request flow from client to tokens
 
@@ -373,7 +389,68 @@ OpenCode talks to the same OpenAI-compatible endpoint as any other client; the p
 
 ## Performance
 
-### V0.4 campaign V measurements (2026-12-17)
+### V0.5 migration campaign (2026-12-18)
+
+Measured on the reference machine (system `performance` profile), 32,768
+context, one session, greedy (`temperature: 0`), thinking disabled, **85 GiB
+explicit expert cache** and the same CLI flags as the v0.4.1 re-measurement
+(Flash: mixed 7-shard IQ2_XXS + embedded IQ4_NL Engram + 7.92 GiB DSpark;
+Native/Turbo: lossless backbone + external MXFP8 Engram + compact IQ2_XS
+DSpark). Raw records: `benchmarks/data/20261218-v05-{flash,native,turbo}.json`;
+the v0.4.1 reruns were taken at the same 85 GiB cache during this campaign;
+the v0.4.0 published columns come from
+`benchmarks/data/20261217-campaign-v-{flash,native,turbo}.json` (~91–92 GiB
+caches). The new memory planner reserves 9.5 GiB wide scratch, 256 MiB
+EngramRowCache and adapter factors, so production preflight resolves smaller
+caches (73.76 GiB maximum at 1M context for Flash without adapter; 63.01 GiB
+for `flash-uncensored` and 67.78 GiB for `high-uncensored` under the
+Workspace profile at 1M; 64.80 GiB for `native-256k`).
+
+| Workload (median of 3, 128 tokens) | Flash 0.4.0 | Flash 0.4.1 | **Flash 0.5** | Native 0.4.0 | Native 0.4.1 | **Native 0.5** | Turbo 0.4.0 | Turbo 0.4.1 | **Turbo 0.5** |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| code-greedy tok/s | 30.82 | 26.25 | **32.38** | 10.42 | 9.61 | **10.74** | 23.25 | 19.31 | **25.61** |
+| prose-greedy tok/s | 20.43 | 20.05 | **23.37** | 6.15 | 5.82 | **5.98** | 14.76 | 15.33 | 14.49 |
+| reasoning-greedy tok/s | 31.79 | 32.39 | **36.13** | 8.81 | 9.72 | 7.58 | 18.11 | 19.42 | 17.60 |
+| ocean-128 tok/s | 24.06 | 27.27 | **30.93** | 6.07 | 6.33 | 5.64 | 16.94 | 13.65 | **15.44** |
+| 4-turn agent tok/s | 13.93 | 15.40 | **16.40** | 3.96 | 3.80 | **4.14** | 9.24 | 10.21 | **10.44** |
+| cold 4,096-token prefill tok/s | 809.7 | 781.3 | 378.2* | 206.6 | 228.5 | **258.7** | 484.3 | 596.4 | 534.4 |
+| DSpark draft acceptance (code) | 92.5% | 97.9% | 94.9% | 85.1% | 85.1% | 87.5% | 83.8% | 82.6% | 89.4% |
+
+\* The single v0.5 Flash prefill record paid a 2.48 s cold wide-scratch map
+(host available 6.47 GiB at that moment); two immediate repeats on the same
+final binary measured **579.9** and **767.5 tok/s** (5.33 s TTFT, map 146–750 ms,
+release 40 ms). Upstream v0.43 partial mapping replaced the v0.4 persistent
+prewarm and releases wide rows per prompt; the 9.5 GiB budget reservation keeps
+long-prompt headroom safe. Native and Turbo prefill map costs were 196–299 ms.
+Native prose/reasoning runs also show adaptive DSpark declining drafts on some
+cache-heavy runs (draft_tokens 0), which is why their medians vary with cache
+residency rather than a fixed acceptance prior.
+
+**Long-context and cache restoration (Native, external MXFP8 Engram, compact
+DSpark, 68 GiB cache for the 256K run / 64 GiB for 1M):**
+
+| Probe | Result |
+| --- | --- |
+| Needle 32K (depths 0.1/0.5/0.9) | 3/3 found; TTFT 39.4–72.3 s (450–827 tok/s) |
+| Needle 64K (depths 0.1/0.5/0.9) | 3/3 found; TTFT 68.5–86.0 s (757–951 tok/s) |
+| Needle 128K (depth 0.5) | 1/1; 130,273 tokens in 137.9 s = 944.4 tok/s |
+| Needle 256K (depth 0.5) | 1/1; 260,529 tokens in 297.2 s = 876.5 tok/s |
+| Needle 1M (depth 0.5) | **1/1**; 1,042,076 tokens, TTFT 1,653.9 s = **630.1 tok/s**, 1,656.3 s total, 5 decoded tokens at 2.1 tok/s |
+| Disk cache restore after restart | 31,830/31,833 tokens restored (40,274,032 B) in 5.65 s, 3 prefilled tokens, correct answer |
+| 4-turn 32K-document agent (Native 256K, 68 GiB cache) | turn 1 cold: 31,832 prompt tokens, TTFT 56.3 s; turns 2–4 reused 31,857–31,963 tokens live, prefilled 23–27 new tokens, decode 0.91–1.49 tok/s, 34.4–36.9 s/turn |
+| Memory while 1M prompt ran | process RSS 74.2 GB, host MemAvailable 17.5 GB, GTT used 28.5 GB, process VmSwap 0 |
+
+These are single-fact retrieval probes at the stated depths, not general
+long-context quality. Greedy speculative equivalence was also re-validated on
+Native + LoRA (selection `[{id:0,scale:0.5}]`, 4 fixed prompts, 64 tokens):
+**4/4 byte-identical** between DSpark and `--speculative off`
+(`benchmarks/data/20261218-v05-spec-equivalence-native.json`). Request-scoped
+LoRA, cache isolation, concurrency, `/lora-adapters` validation and the
+workspace-profile `high-uncensored` start.sh smoke (10/10 features, external
+Engram + `--lora`, cache 67.78 GiB) are recorded in
+`reports/0028-v05-gufo-043-migration.md` and `docs/VALIDATION.md` section 18.
+
+### V0.4 campaign V measurements (2026-12-17, historical)
 
 Measured in the system **performance** power profile on the reference machine,
 32,768-token context, one session, greedy decoding (temperature 0), thinking
@@ -640,7 +717,7 @@ scripts/build-watch.sh                 # guarded: 2 jobs, nice 19 / ionice idle
 
 `build-watch.sh` samples memory pressure, `MemAvailable`, swap and foreign GPU memory every 10 s and raises parallelism only while there is headroom. It signals only its own ninja process.
 
-The build must end with `gufo version 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)`, a `bin/gufo` with gfx1151 code objects and no unresolved shared libraries.
+The build must end with `gufo version 0.43.0-deepriver (b4ffa663343bc76d565d554a91a4985e8fe005e7)`, a `bin/gufo` with gfx1151 code objects and no unresolved shared libraries.
 
 ### Native backbone, compact DSpark and Turbo brquant (v0.4 reproduction)
 
@@ -963,6 +1040,39 @@ Each request may set `cache_prompt`:
 
 The default reuses a compatible prefix when one exists. `cache_prompt: false` forces a full prefill and is what the prefill benchmark uses to guarantee unique work. The response reports reused tokens in `usage.cached_tokens`.
 
+### Text adapters (request-scoped LoRA)
+
+Gufo v0.43.0 registers LoRA adapters at startup and selects them per request.
+`start.sh` passes the profile's `uncensored` adapter with `--lora PATH` (or
+`--lora-scaled PATH:SCALE` when `DS41_LORA_SCALE` is set); multiple adapters
+can be registered by repeating the flag or with a CSV row.
+
+```sh
+# list registered adapters and their default scales
+curl -fsS http://127.0.0.1:8091/lora-adapters
+
+# replace default scales (omitted IDs get scale 0)
+curl -fsS -X POST http://127.0.0.1:8091/lora-adapters \
+  -H 'Content-Type: application/json' -d '[{"id":0,"scale":1}]'
+
+# per-request override: adapter 0 at 0.5, or stock with scale 0
+curl -fsS http://127.0.0.1:8091/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"blackriver-deepriver-flash-1214",
+       "messages":[{"role":"user","content":"Say OK."}],
+       "lora":[{"id":0,"scale":0.5}],"max_tokens":16}'
+```
+
+An omitted, `null` or empty `lora` field inherits the registered defaults; a
+non-empty list replaces them for that request. Use `[{"id":0,"scale":0}]` to
+select stock. Unknown IDs, duplicate IDs, entries without `scale` and lists
+longer than the registry return HTTP 400. Each selection has its own cache
+compatibility identity, so prompts and restored checkpoints never cross between
+stock and adapted selections. Requests with different selections do not share
+a decode pass (they serialize per round). The shipped rank-1 AtomicChat
+adapter is stored as F16 factors (~230 MiB device memory); `tools/memory_budget.py`
+reserves that memory through `--lora`.
+
 ### Anthropic Messages
 
 ```sh
@@ -1060,100 +1170,149 @@ Notes that matter in practice:
 
 ## Engineering improvements
 
-`scripts/prepare-source.sh` applies the complete patch series (0001–0027) from `vendor/gufo` in order. Patches 0001–0006 are summarised here; the v0.4 series (0007–0027) adds LoRA, external MXFP8 Engram, native MXFP4/MXFP8 kernels, wide prefill, streaming waves, adaptive DSpark and MXFP8 matrix cores. See `docs/NATIVE.md`, `docs/STREAMING.md`, `docs/TURBO.md`, `docs/OPTIMIZATIONS.md` and `PROJECT_STATUS.md` for mechanisms, measurements and experimental limits.
+`scripts/prepare-source.sh` applies the complete four-patch BlackRiver series
+(0001–0004) to upstream Gufo 0.43.0 (`b4ffa66`). Upstream v0.43.0 already
+supplies request-scoped text LoRA (#2092), 16K-row partial-mapped wide prefill
+and burst expert reads (#2047), DeepSeek's pinned V4.1 chat templates and
+tokenizer v2 control handling (#2053/#2072/#2073/#2104), the faster
+router/prefill-attention/indexer kernels (#2126), decode/prefill improvements
+for Q2_K_XL/IQ2_XXS (#2116), decode eviction size-class retention (#2017) and
+the image-scratch admission fixes (#2102). The four BlackRiver patches preserve
+the v0.4.1 capabilities on that base and are summarised here. See
+`docs/NATIVE.md`, `docs/STREAMING.md`, `docs/TURBO.md`,
+`docs/OPTIMIZATIONS.md`, `docs/MEMORY-BUDGET.md` and `PROJECT_STATUS.md` for
+mechanisms, measurements and experimental limits.
 
-### 0001 — Content-based Engram discovery
+### 0001 — MXFP8 dense kernels, indexer and logit margin
 
-**Motivation.** The 1214 build places the 103.00 GiB Engram table in shard 3 of 7. Upstream and the reference extension both take `shards.back()`, so the loader either mapped the table as backbone (110 GB of resident mapping) or failed outright.
+**Motivation.** The lossless native backbone stores dense matrices and the
+indexer query projection in MXFP8 (33 bytes per 32 values: an E8M0 exponent
+plus 32 E4M3 values). Upstream's default paths read MXFP8 through a narrow
+decode kernel and cannot run wide MXFP8 prefill efficiently; the adaptive
+DSpark policy also needs a cheap top1–top2 logit margin.
 
-**Mechanism.** A new `runtime/shard_layout.{h,cpp}` probes each shard's GGUF header and returns `{backbone_paths, engram_path}`. The table shard is identified by content: exactly one shard holding only `per_layer_token_embd.weight`, as a 2-D table with a supported row type (IQ4_NL, Q8_0, Q2_K, Q4_K, Q5_K, Q6_K, MXFP4, MXFP8) and consistent `split.*` bookkeeping. `model_open` maps only the backbone shards; `engram_open` maps the table alone, checks the row count from the per-head bucket sizes, and sets `POSIX_FADV_RANDOM`.
+**Mechanism.** `ds41_dense_f16.hip.cpp` adds an MXFP8 wide path and a
+matrix-core FP16 path for batched dense projections (Q5_K, Q6_K, Q8_0 and
+MXFP8), with exact FP16 scale conversion and FP32 accumulation. `ds41_gemv.hip.cpp`
+adds the MXFP8 dense GEMV and indexer kernels; `ds41_v41.hip.cpp` adds the
+`ds41_v41_logit_margin` kernel and the MXFP8 dispatch used by the decoder;
+`extension.cmake`/`extension.json` register the native GEMV, MMQ-typed,
+shard-layout and expert-verify tests/probes.
 
-**Correctness.** Ambiguity is an error, not a guess: two table shards, a table shard carrying other tensors, inconsistent split counts, a non-2-D table, an unsupported row type, or a single-shard split all abort with a message. The upstream layout (table last) remains supported, and `tests/shard_layout_test.cpp` covers ten synthetic cases. `tools/layout_check` runs the same discovery against the real files.
+**Correctness.** `deepseek41flash_native_gemv_test` compares MXFP8 and MXFP4
+GEMV against an independent CPU decode; `mmq_typed_test` covers the typed
+dispatcher; native N=4/8 batch logits equal serial bit-for-bit and the logit
+margin kernel test covers ties, single finite and normal rows.
 
-**Measured impact.** Without this patch the checkpoint does not load at all. With it, load completes in 91,687 ms and 101,981 ms in two recorded runs, with the log line `Engram table in shard 3 of 7, 6 backbone shard(s)`.
+### 0002 — Native Engram/shard layout, F32 routers and store readiness
 
-### 0002 — BF16 grouped projection for the DSpark drafter
+**Motivation.** The 1214 mixed build places the 103.00 GiB Engram table in
+shard 3 of 7, and the native checkpoint keeps its Engram table in a separate
+external file. Upstream and the reference extension assumed the table was the
+last shard or embedded; the native backbone also keeps F32 routers and an MXFP8
+indexer query that the mixed layout does not exercise.
 
-**Motivation.** The 1214 drafter stores its grouped attention-output projection (`o_a`) as BF16, while the backbone's equivalent is Q5_K. The grouped MMQ dispatcher is quantized-weight-only and has no BF16 case, so the drafter's output projection fell through to a path that could not handle it.
+**Mechanism.** `runtime/shard_layout.{h,cpp}` probes GGUF headers and identifies
+the table shard by content (a table-only shard with supported row type and
+consistent split bookkeeping); `model_data.cpp` opens either the embedded table
+or the external `DS41_ENGRAM_PATH` table and validates external layout/size.
+`DS41_F32_ROUTERS=1` keeps native F32 routers; the indexer accepts MXFP8
+query weights; `runtime/expert_store.{h,cpp}` exposes the BlackRiver
+sub-expert readiness API (`PartsReady`, `DemandDone`, `DemandFailed`,
+`ResidentFraction`) used by the wave overlap and adaptive DSpark.
 
-**Mechanism.** A new `ds41_v41_matmul_bf16_batch` kernel reads each BF16 weight row once for up to eight tokens and keeps one FP32 accumulator per token. It is the single-token `matmul_bf16` reduction order, tiled over K and lane-reduced identically, with the group slice selected per token (`x` is `[token][group][k]`, `out` is `[token][group][lora]`). `v41_dspark.cpp` dispatches `o_a.type == BF16` to it before the Q4_K grouped MMQ branch.
+**Correctness.** `deepseek41flash_shard_layout_test` covers discovery and
+ambiguity errors (table not last, table-only shards, split bookkeeping,
+unsupported row types); `deepseek41flash_expert_store_test` covers store
+readiness/eviction. Native checkpoints with external Engram load as a 9-shard
+backbone plus external table.
 
-**Correctness.** A token's result does not depend on which other tokens share the launch: the weight decode, K-tile order and shuffle reduction are the single-token kernel's, and the comment in the kernel states that invariant. That is what makes batched verification of drafted rows equivalent to verifying them one at a time, which greedy byte-equality then confirms end to end.
+### 0003 — Sub-expert streaming waves, lookahead, stats/imatrix and 16-worker store
 
-**Measured impact.** DSpark became usable on this checkpoint; the combined DSpark stack lifts warm code decode from 19.75 to 34.06 tok/s and reasoning from 19.42 to 31.65 tok/s. The split between 0002 and 0004 was not isolated, so no per-patch share is claimed.
+**Motivation.** A streamed layer waits on NVMe reads before its routed experts
+can run. Waiting for complete experts serialises the read with all compute;
+inspection of long-context reads also needed visibility, and the rebuilt Turbo
+tooling needs an activation imatrix.
 
-### 0003 — Persistent wide-prefill mapping
+**Mechanism.** `expert_stream/store.cpp` tags demand tasks by expert/piece and
+publishes per-piece readiness bits; `v41_decode.cpp` overlaps gate/up waves as
+pieces 0+1 land and down projections as piece 2 lands for small batches, with
+a deterministic 8 MiB lookahead threshold (`DS41_ENGRAM_STATS`,
+`DS41_IMATRIX_DUMP` activation capture, and MXFP8 decode dispatch). The store
+keeps upstream's burst-read logic (512 KiB tasks for phases <=128 MiB) but uses
+**16 read workers** rather than upstream's 32: on the reference host 32 workers
+regressed streamed Native 4K prefill from ~294 to ~142 tok/s and speculative
+verification by roughly 30%. The v0.4.1 wave-readiness rescan (formerly patch
+0027) is retained.
 
-**Motivation.** The wide prefill rows are about 1.37 GiB of GPU-mapped tail pages plus pinned host rows. Creating them on the first long prompt, after the expert cache had filled the host, cost 91 ms to 189,424 ms per acquire (19 acquires, 344,684 ms in one session, median 245 ms); V0.1 also unmapped them after every prefill (23–120 ms each time).
+**Correctness.** `expert_stream_test` covers piece readiness, prefetch
+cancellation/isolation, demand failures and mixed-class slot reuse;
+`expert_verify_bench_test` verifies batched expert GEMV/SwiGLU against serial
+rows; live native prefill/decode and speculative verification were re-tested
+after the worker revert.
 
-**Mechanism.** Two changes. `prepare_wide` creates and pins the tail pages, Engram wide rows and embedding rows during `make_activations`, while the host is still empty, and `MapWideScratch` then only switches views. `WidePrefill` keeps the mapping across consecutive agent turns, releases it only after a 30-minute idle (`kWidePrefillRetention`), and still releases it when a later acquire needs the memory. A failed acquire is still refused for the rest of that prompt, so a transient pressure episode cannot release the cache every turn.
+### 0004 — DSpark BF16/adaptive depth, Engram identity, lazy vision and wide policy
 
-**Correctness.** The mapping is a prepared view over the same buffers; retention changes lifetime, not contents. `wide_prepared` is reset on release, so a later acquire either reuses a valid mapping or recreates it exactly as before. Failure leaves the session on the narrow batch rather than corrupting state.
+**Motivation.** The 1214 DSpark drafter stores grouped attention output `o_a`
+as BF16 and `markov_w2` as BF16; the adaptive depth policy benefits from the
+logit margin and target cache residency; an external Engram file must
+participate in the prompt-cache compatibility identity; the BF16 vision tower
+should not be uploaded for text-only sessions; and upstream's wide-prefill
+gate skipped the 16K-row pass on cache-heavy models where wider passes still
+win.
 
-**Measured impact.** First map latency fell from 124,731.021964 ms to 0.055 ms, and the per-prefill unmap disappeared. For agent sessions this removes a multi-second stall from the first long turn after the cache has settled.
+**Mechanism.** `v41_dspark.cpp` adds the BF16 grouped projection and Markov
+BF16 quantization paths, carries top1–top2 margin/confidence through the
+draft request, and `v41_session.cpp` combines learned confidence, margin and
+expert-cache residency into adaptive draft width and verification cost.
+`runner.cpp` adds the external Engram SHA-256 identity sidecar in the
+compatibility key, lazy vision upload under `std::call_once`, and the
+BlackRiver wide-prefill policy: every prompt that wants a wide pass gets one
+(partial mapping keeps memory proportional to the prompt; the expert store
+releases memory back to it when tight). The old v0.4 persistent prewarm is
+superseded by upstream's partial mapping; mapping a 4K prompt costs ~0.14–0.57 s
+on this host, while keeping the wide pass recovers ~30% of 4K Flash prefill
+versus upstream's gate.
 
-### 0004 — BF16 Markov drafter weight path
-
-**Motivation.** `markov_w2` is `[256, 129280]` in the 1214 drafter. The on-GPU Q4 quantizer for the Markov rerank assumed F16 input, so a BF16 tensor was reinterpreted as half precision, producing wrong scales for the rerank.
-
-**Mechanism.** `quantize_markov_q4_kernel` is templated on the source type and converts BF16 with `__uint_as_float(h << 16)` or F16 with a native load. The public entry takes a `bf16` flag, and the model loader now recognizes BF16 as a valid `markov_w2` source when the destination shape matches `[rank, vocab]`. The quantized result is 18.6 MB for 129,280 rows at 144 B per row (4-bit quants plus FP16 scales), which fits gfx1151's 32 MiB MALL across sequential slots.
-
-**Correctness.** The quantizer's arithmetic is unchanged for F16; only the element interpretation is selected at compile time. The shape guard still requires `k == markov_rank` and `rows == vocab`, so a differently shaped BF16 tensor is not silently accepted. The rerank then operates on the same Q4 approximation as before, now built from the correct values.
-
-**Measured impact.** With 0002, DSpark acceptance is 89–96% on code, 79–87% on reasoning and 44–61% on prose, and greedy output is byte-identical to the same binary with speculation disabled. The 18.6 MB working set stays inside MALL, so the rerank does not add a memory-bound pass over the full vocabulary weights.
-
-### 0005 — Engram I/O instrumentation
-
-**Motivation.** Engram reads are positioned I/O inside the decoder. Before this patch there was no timer around them, so host wait on 48 rows per token was invisible and any claim about Engram cost would have been speculative.
-
-**Mechanism.** With `DS41_ENGRAM_STATS=1`, the reader counts jobs, rows and bytes, times the `ReadFileAt` call and the dequantize step per row, and times the caller's wait on the batch ticket. It logs an interval summary every 2 s and a final `total` line at close. Without the variable the atomics and clocks are not touched.
-
-**Correctness.** Instrumentation is additive and disabled by default; the read path is byte-for-byte the same, and the timing brackets only the read and dequant calls. Counters are relaxed atomics, so they cannot reorder the I/O. The numbers are wall-clock CPU time per row, which is what a reader needs to attribute the cost.
-
-**Measured impact.** A 17.7K-token prompt read 783,264 rows / 107.6 MiB at 7.32–7.50 µs/row read CPU and 0.63 µs/row dequant, with 0.00 ms host wait. That establishes that Engram is not a stall source at this prompt size; it does not measure retrieval quality.
-
-### 0006 — Lazy vision upload
-
-**Motivation.** The BF16 vision tower is 927 MiB. Uploading it at load permanently removed that memory from the expert cache for text-only sessions, which are the common case.
-
-**Mechanism.** `PrepareVision` at load is removed. `EnsureVisionUploaded` runs under `std::call_once` from `PrepareImagePrompt`, so the tower is hashed and uploaded on the first image request and never for a text-only session. The load log now records the deferral.
-
-**Correctness.** The upload happens before prompt expansion, so the image path never observes a half-uploaded tower. `std::call_once` makes concurrent first images upload exactly once, and a failed upload propagates as an error instead of a partially initialized encoder.
-
-**Measured impact.** 927 MiB (1.41 GiB with encoder scratch in the budget estimate) stays available to the expert cache until an image arrives. Vision itself has only been verified with a synthetic 64×64 image, so this patch changes residency, not validated image quality.
+**Correctness and measurements.** Request-scoped LoRA (upstream #2092) was
+validated on Native with external Engram and compact DSpark: `/lora-adapters`
+registers multiple IDs; request `lora` selections at scales 0/0.5/1, subsets,
+combined adapters and streaming work; invalid duplicate/unknown/missing-scale
+selections return 400; each selection has its own component-cache identity;
+concurrent selections complete correctly. Native 256K/1M and long-context
+measurements are recorded in `docs/VALIDATION.md` and the benchmark records.
 
 ### What is whose
 
 | Area | Origin | Notes |
 | --- | --- | --- |
-| HIP kernels, 40-layer decoder, MoE, attention, hyper-connections, Engram kernels, vision tower | upstream Gufo 0.42.0 (`adb90a3`) | MIT; DeepRiver adds no kernel |
-| DSpark three-stage drafter algorithm, verification, Markov rerank | upstream Gufo | MIT; the 1214 drafter is DeepSeek's model |
+| HIP kernels, 40-layer decoder, MoE, attention, hyper-connections, Engram kernels, vision tower, tokenizer v2/template pins | upstream Gufo 0.43.0 (`b4ffa66`) | MIT; base engine plus request-scoped LoRA (#2092), 16K partial-mapped wide prefill/burst reads (#2047), template/tokenizer fixes |
+| DSpark three-stage drafter algorithm, verification, Markov rerank | upstream Gufo + BlackRiver adaptive policy | MIT; 1214 drafter is DeepSeek's model |
 | Prompt cache, scheduler, sampling, tokenizer, OpenAI/Anthropic HTTP surface | upstream Gufo | MIT |
 | Model architecture, weights, tokenizer, chat template, DSML tool syntax | DeepSeek / AtomicChat | weights are not distributed here |
-| Engram shard discovery, BF16 drafter projection, Markov BF16 quantizer, wide-prefill retention and prewarm, Engram I/O instrumentation, lazy vision upload | BlackRiver patch series 0001–0006 | MIT, in `patches/` |
-| LoRA runtime, external MXFP8 Engram, native MXFP4/MXFP8 decode + wide prefill, indexer MXFP8, branchless E2M1, sub-expert streaming waves, deterministic lookahead, adaptive DSpark, MXFP8 dense matrix cores, wave readiness fix | BlackRiver patch series 0007–0027 | MIT, in `patches/` |
+| MXFP8 dense GEMV/matrix-core/indexer, logit-margin kernel, test/probe registrations | BlackRiver patch 0001 | MIT, in `patches/` |
+| Content-based Engram/shard discovery, external Engram layout, F32 routers, store readiness API | BlackRiver patch 0002 | MIT, in `patches/` |
+| Sub-expert streaming waves, deterministic lookahead, Engram I/O stats, activation imatrix dump, MXFP8 dispatch, 16-worker burst store | BlackRiver patch 0003 | MIT, in `patches/` |
+| BF16 drafter projection/Markov path, adaptive DSpark margin/residency, external Engram SHA identity, lazy vision upload, always-on wide-prefill policy | BlackRiver patch 0004 | MIT, in `patches/` |
 | Custom Turbo brquant quantization, activation imatrix, zero-1-bit recipe planner and disk guard | BlackRiver | MIT, in `tools/turbo/` (Turbo experimental; no weights committed) |
 | Launcher, preflight, memory budget, benchmark campaign, validation evidence | BlackRiver | MIT, in `scripts/`, `tools/`, `benchmarks/` |
-| BF16/FP16 dense weights with FP32 accumulation | upstream Gufo (StrixFold-inspired in the wider ecosystem) | used by the 1214 drafter path; not introduced here |
-| 256-token prompt checkpoints | StrixFold-inspired, not adopted for 1214 | this build uses Gufo's component continuation cache; no 256-token cadence was measured |
-| AIO / `O_DIRECT` for Engram rows | considered, rejected | 144-byte rows would defeat direct I/O; buffered positioned reads plus `FADV_RANDOM` measured at 7.32–7.50 µs/row |
-| Prefill split / wide batch rows | adopted in a different form | patch 0003 keeps narrow and wide rows and prewarms the wide set; it does not split a prompt by token count |
-| L2 prefetch | not adopted | gfx1151's 32 MiB MALL is used by the Q4 Markov working set; no L2 prefetch experiment was measured |
-| Adaptive draft switching | not adopted | DSpark's acceptance head and Markov rerank rank drafts; switching between draft sources was not measured |
-| Expert pruning/merging/skipping or Engram requantization | rejected | would change model quality; all 384 experts and the original IQ4_NL table are preserved |
+| BF16/FP16 dense weights with FP32 accumulation | upstream Gufo (StrixFold-inspired in the wider ecosystem) | used by the 1214 drafter/dense paths |
+| 256-token prompt checkpoints | StrixFold-inspired, not adopted for 1214 | this build uses Gufo's component continuation cache |
+| AIO / `O_DIRECT` for Engram rows | considered, rejected | 144-byte rows would defeat direct I/O; buffered positioned reads plus `FADV_RANDOM` |
+| Expert pruning/merging/skipping or Engram requantization | rejected | would change model quality; all 384 experts and the original tables are preserved |
 | Assuming the Engram table is the last shard | rejected | fails on this checkpoint; discovery replaces the assumption |
-| Treating the 1M context as validated retrieval | rejected | allocation is not retrieval; beyond 32K is unmeasured |
+| Treating cache capacity as measured retrieval | rejected | configured context and measured needle results are reported separately |
 | Claiming sampled speculation is distributionally equivalent | rejected | RNG streams differ; not proven |
-| Remaining limitations | open | 1M retrieval beyond 32K, sampled equivalence, vision quality, tool reliability, single session |
+| Remaining limitations | open | see the list below |
 
 ### Remaining limitations
 
-- 1M context is allocated and accepted; retrieval beyond 32K tokens is not validated.
-- Decode throughput is residency-sensitive: the first requests after a process start run at 55-75% of steady state while the cache settles. A long prefill alone does not cause this.
-- Sampled speculative decoding is not proven distributionally equivalent.
-- Vision is verified only with a synthetic 64×64 image.
-- Disk prompt cache writes about 12 MB per short request.
-- Tool calling has a parser and a smoke workload but no recorded multi-turn reliability campaign.
+- Long-context evidence is single-fact needle retrieval, not general long-context quality: v0.5 passed 32K (3/3 depths 0.1/0.5/0.9), 64K (3/3), 128K (1/1), 256K (1/1) and 1M (`1M (1/1; 1,042,076 tokens, TTFT 1,653.9 s = 630.1 tok/s, 1,656.3 s total, answer found)`) on Native; other tasks, depths and multi-fact synthesis were not measured.
+- Decode throughput is residency-sensitive. After a long prefill on Native, route hits were 67–75% and host wait 0.5–0.7 s/token in the 4-turn 32K agent workload (decode 0.9–1.5 tok/s); the first requests after a process start also run below steady state.
+- Development throughput targets (Flash 40+, Turbo 30–40, Native 12–15 tok/s) remain targets; not all are reached on this host, and Turbo remains experimental.
+- Sampled speculative decoding is not proven distributionally equivalent; greedy equivalence is tested (see `docs/VALIDATION.md`).
+- Turbo's zero-1-bit quantization sometimes fails tool-call formatting; features pass on Flash and Native.
+- Vision is verified with a synthetic image (the v0.5 suite answers `Blue`); OCR/chart reading is not validated.
 - Engram retrieval quality (as opposed to I/O cost) is not measured.
 
 ---
@@ -1169,7 +1328,7 @@ Notes that matter in practice:
 │   ├── deepriver.env         default full-stack configuration
 │   ├── deepriver.validation.env  32K, safe cache, DSpark/vision off
 │   └── model-manifest.json   pinned sizes and SHA-256 per model file
-├── patches/                  patch series 0001..0027
+├── patches/                  patch series 0001..0004
 ├── scripts/                  bootstrap-deps, prepare-source, build,
 │                             build-watch, test-loader, check-static,
 │                             write-deps-env, convert-native, validate-native-smoke
@@ -1199,7 +1358,7 @@ Notes that matter in practice:
 
 DeepRiver is MIT-licensed; see `LICENSE`. Copyright (c) 2026 BlackRiver.
 
-- **Gufo** — the inference engine. Upstream [gufo-org/gufo](https://github.com/gufo-org/gufo), MIT, pinned at commit `adb90a3618869d27ec94d10908324d899527f7b2`, version 0.42.0. The HIP kernels, decoder graph, expert streaming, DSpark runtime, prompt cache, scheduler, tokenizer and HTTP surface are Gufo's work. DeepRiver applies a 25-patch series and does not reimplement the base inference engine; the Turbo quantizer uses llama.cpp ggml quantizers and brquant code in `tools/turbo/`.
+- **Gufo** — the inference engine. Upstream [gufo-org/gufo](https://github.com/gufo-org/gufo), MIT, pinned at commit `b4ffa663343bc76d565d554a91a4985e8fe005e7`, version 0.43.0. The HIP kernels, decoder graph, expert streaming, DSpark runtime, prompt cache, scheduler, tokenizer and HTTP surface are Gufo's work. DeepRiver applies a four-patch series (0001–0004) and does not reimplement the base inference engine; the Turbo quantizer uses llama.cpp ggml quantizers and brquant code in `tools/turbo/`.
 - **franzmoca/ds41-gufo-extension** — secondary reference for the DeepSeek V4.1 extension, MIT, commit `1475651c776495cb5017b7adb26a0575f303a4aa`, version 0.7.0. Not vendored; used as a cross-check. Its Engram-last assumption is the one this project had to replace.
 - **AtomicChat** — the GGUF quantization, `DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF`, revision `253fc5128d161f8824a2f3a52f7335dfdf71685f`. The IQ2_XXS backbone and IQ4_NL Engram are their build; DeepRiver performs no additional quantization of the Flash profile. The native lossless backbone is converted bit-for-bit from the official safetensors by `scripts/convert-native.sh`; the experimental Turbo candidate uses `brquant` and is not distributed here.
 - **DeepSeek** — the model architecture, weights, tokenizer, chat template, DSpark drafter and DSML tool syntax. The model is distributed under its own licence in the model repository, not here.
@@ -1223,19 +1382,19 @@ If you reference this work, cite the repository (replace `<owner>/<repo>` with t
                   on a single 128 GB gfx1151 machine},
   author       = {{BlackRiver}},
   year         = {2026},
-  version      = {v0.4.1},
+  version      = {v0.5.0},
   note         = {Expert streaming, SSD-backed Engram, DSpark speculative
                   decoding and persistent prompt caching for the full
                   232 GiB checkpoint. MIT licence; model weights not included.},
   howpublished = {\url{https://github.com/<owner>/<repo>}}
 }
 
-@misc{gufo_0420,
+@misc{gufo_0430,
   title        = {Gufo: an inference engine for AMD Strix Halo (gfx1151)},
   author       = {{Gufo contributors}},
   year         = {2026},
-  version      = {0.42.0},
-  note         = {Commit adb90a3618869d27ec94d10908324d899527f7b2, MIT},
+  version      = {0.43.0},
+  note         = {Commit b4ffa663343bc76d565d554a91a4985e8fe005e7, MIT},
   howpublished = {\url{https://github.com/gufo-org/gufo}}
 }
 ```

@@ -15,14 +15,14 @@ a workflow or a number; **low** = cosmetic or bounded.
 | DR-03 | Vision verified on one synthetic image only | medium | open, measured |
 | DR-04 | One session; no batching | high | open, by design |
 | DR-05 | Disk prompt cache writes about 12 MB per short request | low | open, measured |
-| DR-06 | Host RAM headroom is only about 3–5 GiB | medium | open, measured |
+| DR-06 | Host RAM headroom depends on the memory profile (4 GiB maximum, 12% of RAM workspace) | medium | open, by profile |
 | DR-07 | DSpark is useless, and can be slower, on low-acceptance prose | medium | open, measured |
-| DR-08 | 1M context retrieval is not validated beyond 32K | high | open, not measured |
+| DR-08 | Long-context retrieval is single-fact only (validated 32K–1M, depth 0.5 at 1M in v0.5) | medium | validated-with-limits |
 | DR-09 | First load takes 92–102 s and is SSD-bound | low | open, measured |
-| DR-10 | The wide prefill rows hold about 1.37 GiB (1,468,071,936 B) for up to 30 minutes | low | open, by design |
+| DR-10 | Wide prefill maps up to 9.5 GiB (partial, prompt-sized) while a long prompt runs | low | open, budgeted 9.5 GiB |
 | DR-11 | No thermal or power data | low | open, not measured |
 | DR-12 | A second GPU workload collapses the expert cache | medium | open, gated by preflight |
-| DR-13 | A wide-batch attention path would skip the adapter's attention delta | low | **fixed**, guarded by `lora_wants_attn` |
+| DR-13 | Custom v0.4 LoRA attention guard | low | **superseded** in v0.5 by upstream request-scoped LoRA |
 | DR-14 | Adapter and MXFP8 validation covers a fixed task battery, not a corpus | medium | open, measured |
 | DR-15 | Decode throughput varies with cache warmth and draft acceptance | high | open, measured |
 | DR-16 | Prefill of a long new prompt is SSD-bound at about 15 MiB of expert reads per token | high | open, measured |
@@ -143,10 +143,13 @@ switch.
 
 ---
 
-## DR-06 — Host RAM headroom is only about 3–5 GiB
+## DR-06 — Host RAM headroom is set by the memory profile
 
-**Symptom.** After load: RSS 96,678 MiB and `MemAvailable` 4,872 MiB. Log lines
-during operation record `host_available_mib` around 4,500–5,100.
+**Symptom (historical v0.2 maximum profile).** After load: RSS 96,678 MiB and
+`MemAvailable` 4,872 MiB. Log lines during operation record
+`host_available_mib` around 4,500–5,100. In v0.5 the planner also reserves
+256 MiB `EngramRowCache`, up to 9.5 GiB 16K wide-prefill scratch and LoRA
+factors; the workspace profile keeps 12% of RAM (at least 12 GiB).
 
 **Impact.** The desktop, a browser or a build can push the machine into
 reclaim, which slows prefill and can make the wide-prefill acquire fail (the
@@ -180,27 +183,29 @@ drafts that are rejected. On a cold cache the overhead is not recovered.
 it also returns 7.92 GiB of drafter weights to the expert cache. Keep it on for
 code and reasoning.
 
-**Tracking.** DR-07. There is no adaptive "draft only when acceptance looks
-good" switch; per-request acceptance is reported in `usage.draft_tokens` and
-`usage.draft_tokens_accepted`, but nothing consumes it automatically.
+**Tracking.** DR-07. v0.4/v0.5 add adaptive DSpark depth (learned confidence,
+top1–top2 logit margin and target cache residency), which reduces but does not
+eliminate low-acceptance prose cost; per-request acceptance is reported in
+`usage.draft_tokens` and `usage.draft_tokens_accepted`.
 
 ---
 
-## DR-08 — 1M context retrieval is not validated beyond 32K
+## DR-08 — Long-context retrieval is single-fact only (v0.5 validated through 1M)
 
-**Symptom.** The server starts with `--context 1048576`, `/props` reports
-`n_ctx` 1048576, and the KV accounting is 1.14 GiB. The largest prompt actually
-prefilled is 32,596 tokens.
+**Status.** v0.5 Native passed single-fact needle retrieval at 32K (3/3 depths
+0.1/0.5/0.9), 64K (3/3), 128K (1/1), 256K (1/1) and 1M (1/1 at depth 0.5;
+1,042,076 tokens, TTFT 1,653.9 s = 630.1 tok/s), plus disk cache restore
+(5.65 s for 31,830/31,833 tokens) and a 4-turn 32K-document agent workload.
+Raw records: `benchmarks/data/20261218-v05-needle-native-*.json`,
+`20261218-v05-cache-restore-native.json`,
+`20261218-v05-long-agent-native.json`.
 
-**Impact.** Long-context quality is unknown. Allocating the KV does not prove
-the indexer selects the right blocks at 128K, 256K, 512K or 1M, and the
-compressed-KV + indexer design has failure modes that only appear with distance.
+**Limit.** This is single-fact retrieval at tested depths, not general
+long-context quality; multi-fact synthesis, ordering, position sensitivity and
+other 1M depths remain unmeasured. The 1M prefill also took ~27.6 min and
+read ~2.5 TB through the 64 GiB expert cache on Native.
 
-**Workaround.** Keep prompts within the validated range when correctness
-matters. If you rely on 1M, measure your own retrieval task first.
-
-**Tracking.** DR-08. This is the item most likely to be overclaimed in
-third-party descriptions of the project; do not repeat the claim.
+**Tracking.** DR-08.
 
 ---
 
@@ -220,19 +225,21 @@ on a slower device the seed grows proportionally.
 
 ---
 
-## DR-10 — The wide prefill rows hold about 1.37 GiB (1,468,071,936 B) for up to 30 minutes
+## DR-10 — Wide prefill maps up to 9.5 GiB transiently (v0.5: partial, released per prompt)
 
-**Symptom.** After the first long prompt, a GPU mapping of about
-1.37 GiB (`wide_bytes=1468071936`) stays resident. It is released after
-`kWidePrefillRetention` (30 minutes) idle, or when a later acquire needs the
-memory.
+**Symptom.** While a long prompt runs, upstream's partial mapping maps the extra
+rows up to 16,384 rows (about 2.1 GiB for a 4K prompt, up to ~9.5 GiB for a
+>=16K prompt; measured 9358–9574 MiB at 32K–1M context). The mapping is
+released when the prompt ends; the v0.4 30-minute persistent retention is
+superseded.
 
-**Impact.** A session that did one long prompt and then only short ones holds
-memory the expert cache could use. This is the deliberate trade in patch 0003:
-avoiding a multi-second remap per long turn.
+**Impact.** A long prompt needs wide-row memory; BlackRiver's always-on wide
+policy maps it even on cache-heavy models. `tools/memory_budget.py` reserves
+the 9.5 GiB worst case in the cache calculation so RuntimeAdmission headroom is
+not consumed; if host memory is tight the store gives memory back.
 
-**Workaround.** None exposed. Restarting releases it. This is a lifetime
-choice, not a leak.
+**Workaround.** None exposed. Lower context/prefill batch or restart to drop
+the mapping; this is a deliberate performance choice.
 
 **Tracking.** DR-10.
 
@@ -283,18 +290,17 @@ launcher never stops or reconfigures the other process.
 
 ---
 
-## DR-13 — A wide-batch attention path would skip the adapter's attention delta
+## DR-13 — Historical v0.4 custom-LoRA wide-batch attention guard (superseded)
 
-**Was.** When the attention output projections had an FP16 type and the batch
-was wider than `decode_rows`, the decoder took the FP16 output branch, which
-cannot apply a dense delta, so the attention site was skipped in prefill and
-applied in decode.
+**Was.** The v0.4 custom LoRA runtime had an FP16 attention output projection
+branch that could skip a dense adapter delta on wide batches; v0.4 guarded it
+with `lora_wants_attn`.
 
-**Fixed.** `attention_oa_half()` and the `o_half` shortcut now return false when
-an attention site is pending (`lora_wants_attn`), so the path that applies the
-delta is always chosen. This checkpoint's `attn_output_a`/`_b` are Q5_K, so its
-behaviour is unchanged; the guard is there so a future backbone cannot silently
-skip the class.
+**v0.5 status.** The custom LoRA runtime (`DS41_LORA`, patches 0008–0013/0015)
+is retired. Upstream Gufo 0.43.0 request-scoped LoRA supplies its own fused
+attention/dense paths and cache identity; the shipped rank-1 adapter was
+validated on native prefill/decode at scales 0/0.5/1 and subsets/combined with
+no nonfinite logits.
 
 ## DR-14 — Adapter and MXFP8 validation coverage
 

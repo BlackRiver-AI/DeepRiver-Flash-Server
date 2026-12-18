@@ -1,0 +1,57 @@
+{
+  "measured_at": "2026-12-18T00:33:28+0000",
+  "base_url": "http://127.0.0.1:8091",
+  "model": "blackriver-deepriver-flash-1214",
+  "results": [
+    {
+      "check": "health",
+      "status": "PASS",
+      "detail": "HTTP 200 {'status': 'ok'}"
+    },
+    {
+      "check": "ready",
+      "status": "PASS",
+      "detail": "HTTP 200 {'status': 'ready', 'model': 'blackriver-deepriver-flash-1214'}"
+    },
+    {
+      "check": "models",
+      "status": "PASS",
+      "detail": "ids=['blackriver-deepriver-flash-1214']"
+    },
+    {
+      "check": "chat.completion",
+      "status": "PASS",
+      "detail": "text='OK.' usage=2"
+    },
+    {
+      "check": "chat.stream",
+      "status": "PASS",
+      "detail": "events=27 ttft=2.769s usage=24"
+    },
+    {
+      "check": "reasoning.native",
+      "status": "PASS",
+      "detail": "reasoning_chars=121 answer='17 \u00d7 23 = 17 \u00d7 (20 + 3) = 340 + 51 = **3'"
+    },
+    {
+      "check": "tools.call",
+      "status": "PASS",
+      "detail": "calls=1 [{'id': 'call_t0qjqzwm1ag27rheva3y', 'type': 'function', 'function': {'name': 'get_weather', 'arguments': '{\"city\":\"Paris\"}'}}]"
+    },
+    {
+      "check": "vision",
+      "status": "PASS",
+      "detail": "answer='Blue.'"
+    },
+    {
+      "check": "messages.anthropic",
+      "status": "PASS",
+      "detail": "text=\"OK.\\n\\nLet me know what you\\n you'd like me\""
+    },
+    {
+      "check": "cache.reuse",
+      "status": "PASS",
+      "detail": "cold_cached=0 warm_cached=4537 of 4537"
+    }
+  ]
+}

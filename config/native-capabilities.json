@@ -3,5 +3,5 @@
   "decode": true,
   "prefill": true,
   "adapter": true,
-  "note": "Validated 2026-12-17: native backbone loads, wide MXFP4 prefill (2355 tokens at 91.4 tok/s, 64 GiB cache), compact 4.68 GB IQ2_XS DSpark (4.31 GiB resident) loads and speeds decode; native adapter 122 sites compatible and executing."
+  "note": "v0.5 (2026-12-18): native lossless backbone loads on Gufo 0.43.0 with upstream Format<39> MXFP4 kernels and external MXFP8 Engram; wide prefill, compact IQ2_XS DSpark and request-scoped LoRA validated; long-context needle retrieval passed at 32K/64K/128K/256K and 1M is recorded in docs/VALIDATION.md."
 }

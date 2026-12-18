@@ -40,14 +40,20 @@ kv_per_token   = sum(comp_row_bytes / ratio(layer) for layer in [2,8,14,20])
                = 144*3 + 288 + 34*3 + 68*5 = 1,162 B
 kv_bytes       = (context * kv_per_token + context * 8 + 1 MiB) * sessions
 scratch_bytes  = 1 GiB + prefill_batch * 0.6 MiB + 256 MiB
+wide_scratch   = 9.5 GiB * clamp((16384 - prefill_batch) / (16384 - 2048), 0, 1.25)
+                 # 0 when prefill_batch >= 16384; ~9.4-9.6 GiB measured at 16K rows
 dspark_bytes   = dspark_tensor_bytes + 0.5 GiB
 vision_bytes   = mmproj_tensor_bytes + 0.5 GiB
+adapter_bytes  = sum(factor_bytes / 2 for F32 .lora_a/.lora_b tensors)
+                 + 8 MiB                   # F16 factors (FitsHalf), alignment/scratch
 engram_staging = 0.06 GiB                # pinned double buffers
+engram_rows    = 0.25 GiB                # EngramRowCache: 256 MiB host row cache
 host_overhead  = 1.0 GiB                 # process, tokenizer, queues, page tables
 
 device_fixed   = resident_dense + router_bytes + kv_bytes + scratch_bytes
-               + dspark_bytes + vision_bytes + engram_staging
-host_fixed     = device_fixed + ram_prompt_cache + host_overhead
+               + wide_scratch + dspark_bytes + vision_bytes + adapter_bytes
+host_fixed     = device_fixed + engram_staging + engram_rows
+               + ram_prompt_cache + host_overhead
 
 host_room      = MemAvailable - host_fixed - headroom
 gtt_room       = gtt_total - foreign_gtt - device_fixed - gtt_reserve
@@ -61,15 +67,18 @@ layer 20 up; the compressed KV row is 288 B and the index-K row is 68 B. The
 extra `context * 8` term covers per-token position bookkeeping and the 1 MiB
 covers the fixed state block.
 
-Five constants are not derived from a file:
+Constants not derived from a model file:
 
 | Constant | Value | Reason |
 | --- | ---: | --- |
 | `GTT_RESERVE_GIB` | 2.0 | keep GPU allocations away from the hard limit |
 | `HOST_OVERHEAD_GIB` | 1.0 | process, tokenizer, queues, page tables |
 | `ENGRAM_STAGING_GIB` | 0.06 | pinned double buffers for 2048-token batches |
+| `ENGRAM_ROW_CACHE_GIB` | 0.25 | upstream `EngramRowCache` 256 MiB host row cache |
+| `WIDE_PREFILL_SCRATCH_GIB` | 9.5 | worst-case mapped extra rows of a 16K-row wide prompt (9358–9574 MiB measured at 32K–1M context) |
 | `VISION_SCRATCH_GIB` | 0.5 | encoder activations up to 1024 image tokens |
 | `DSPARK_EXTRA_GIB` | 0.5 | draft head + per-batch verification scratch |
+| `LORA_SCRATCH_GIB` | 0.008 | 8 MiB over 16-byte aligned F16 factors (the shipped 439 MiB rank-1 adapter becomes ~0.22 GiB resident) |
 
 ### 2.1 Why two ceilings, not two pools
 
@@ -95,9 +104,12 @@ launcher prints them before launch:
 | Router BF16 copy | 0.15 | device |
 | KV cache (1 x 1M, FP4-compressed) | 1.14 | device |
 | Prefill + score workspace (2048 batch) | 2.45 | device |
+| Wide prefill scratch (16K rows, transient) | 9.50 | device |
 | DSpark drafter + draft head + scratch | 8.42 | device |
 | Vision projector + encoder scratch | 1.41 | device |
+| LoRA adapter factors (when profile selects one) | 0.22 | device |
 | Engram staging (pinned, double-buffered) | 0.06 | host |
+| Engram row cache (256 MiB) | 0.25 | host |
 | RAM prompt cache (explicit) | 4.00 | host |
 | Process overhead | 1.00 | host |
 | Host headroom | 4.00 | reserve |
@@ -109,7 +121,7 @@ cheap in prefill time.
 
 ---
 
-## 4. The measured result
+## 4. The measured result (historical v0.2 run; v0.5 preflight in report 0028)
 
 The runtime configuration actually measured:
 
@@ -203,7 +215,7 @@ The `maximum` profile is aggressive, but not blind:
 * The engine re-checks memory at startup and its own expert-cache sizing
   applies a headroom (`kExpertHeadroomBytes`, 2 GiB), so a stale preflight
   cannot overcommit silently.
-* The wide prefill path carries its own 512 MiB margin before it maps the
+* The wide prefill path reserves the mapped rows in the budget because upstream maps them on demand up to 16,384 rows; BlackRiver keeps the wide pass enabled even for cache-heavy models, and the store gives memory back only when the host is tight. The path also carries its own 512 MiB margin before it maps the
   1.37 GiB (1,468,071,936 B) of extra rows.
 
 If a full run shows pressure (swap growth, stalls, a refused wide acquire), the

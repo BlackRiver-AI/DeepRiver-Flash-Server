@@ -47,7 +47,7 @@ Check the build before doing anything else:
 
 ```sh
 bin/gufo --version
-# gufo version 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)
+# gufo version 0.43.0-deepriver (b4ffa663343bc76d565d554a91a4985e8fe005e7)
 ```
 
 ## 3. Validation ladder

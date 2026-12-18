@@ -1,0 +1,18 @@
+{
+  "measured_at": "2026-12-18T01:35:23+0000",
+  "protocol": "one unique code per probe, greedy, thinking disabled",
+  "found": 1,
+  "total": 1,
+  "results": [
+    {
+      "requested_tokens": 1048576,
+      "depth": 0.5,
+      "code": "QX-B9493C",
+      "answer": "QX-B9493C",
+      "found": true,
+      "prompt_tokens": 1042076,
+      "ttft_s": 1653.9480635740038,
+      "total_s": 1656.3315441120067
+    }
+  ]
+}

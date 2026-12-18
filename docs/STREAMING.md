@@ -1,4 +1,6 @@
-# Streaming expert I/O (v0.4 review)
+# Streaming expert I/O (v0.4 review; v0.5 rebase noted)
+
+> **v0.5 note (upstream Gufo 0.43.0, patches 0001–0004).** Upstream #2047 now supplies the 16,384-row partial-mapped wide prefill with in-pass checkpoints and burst expert reads; it replaced the old v0.4 MXFP4 expert kernels and persistent wide prewarm/retention. BlackRiver patch 0003 keeps the sub-expert readiness API and wave overlap, the deterministic 8 MiB lookahead, Engram I/O stats and activation imatrix, and keeps **16 read workers** (upstream's 32 workers regressed streamed Native 4K prefill ~2× and speculative verification ~30% on the reference host). Patch numbers and v0.4 measurements below are the historical v0.4 record; the current series is summarised in README "Engineering improvements" and reports/0028.
 
 The v0.3 engine already streams routed experts through Gufo's
 `expert_stream` store: demand-first scheduling, two demand/prefetch stages,

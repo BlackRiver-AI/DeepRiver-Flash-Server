@@ -1,0 +1,848 @@
+diff -ruN a/src/models/deepseek41flash/extension.cmake b/src/models/deepseek41flash/extension.cmake
+--- a/src/models/deepseek41flash/extension.cmake	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/extension.cmake	2026-12-17 23:17:45.382605871 +0000
+@@ -67,6 +67,7 @@
+     runtime/expert_store.cpp
+     runtime/model_data.cpp
+     runtime/sampling.cpp
++    runtime/shard_layout.cpp
+     runtime/tokenizer.cpp
+     runtime/v41_decode.cpp
+     runtime/v41_dspark.cpp
+@@ -192,11 +193,17 @@
+ _deepseek41flash_test(weights_layout "cpu;gguf"
+   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip
+     gufo_test_source_path)
++_deepseek41flash_test(shard_layout "cpu;gguf"
++  LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+ _deepseek41flash_test(tokenizer "cpu;tokenization"
+   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip
+                  gufo_test_source_path)
+ _deepseek41flash_test(checkpoint_size "cpu;cache"
+   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
++_deepseek41flash_test(native_gemv "hip;gpu;rdna35;kernel"
++  LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
++_deepseek41flash_test(expert_verify_bench "hip;gpu;rdna35;kernel"
++  LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+ foreach(name IN ITEMS attention candidate_mask draft_sampling expert_store
+                       hc_state_pass mmq_typed)
+   _deepseek41flash_test(${name} "hip;gpu;rdna35;quality"
+diff -ruN a/src/models/deepseek41flash/extension.json b/src/models/deepseek41flash/extension.json
+--- a/src/models/deepseek41flash/extension.json	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/extension.json	2026-12-17 23:15:21.648444024 +0000
+@@ -316,6 +316,14 @@
+       ],
+       "role": "test"
+     },
++    "deepseek41flash_shard_layout_test": {
++      "requires": [
++        "testing",
++        "hip",
++        "linux"
++      ],
++      "role": "test"
++    },
+     "deepseek41flash_tokenizer_test": {
+       "requires": [
+         "testing",
+@@ -409,6 +417,21 @@
+         "hip"
+       ],
+       "role": "test"
++    },
++    "deepseek41flash_expert_verify_bench_test": {
++      "requires": [
++        "testing",
++        "hip"
++      ],
++      "role": "test"
++    },
++    "deepseek41flash_native_gemv_test": {
++      "requires": [
++        "testing",
++        "hip",
++        "linux"
++      ],
++      "role": "test"
+     }
+   },
+   "licenses": [
+diff -ruN a/src/models/deepseek41flash/kernels/rocm/ds41_dense_f16.hip.cpp b/src/models/deepseek41flash/kernels/rocm/ds41_dense_f16.hip.cpp
+--- a/src/models/deepseek41flash/kernels/rocm/ds41_dense_f16.hip.cpp	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/kernels/rocm/ds41_dense_f16.hip.cpp	2026-12-17 21:19:57.453584940 +0000
+@@ -388,6 +388,98 @@
+   }
+ };
+ 
++/* Native MXFP8 dense weights (33 bytes / 32 values): an E8M0 exponent byte
++ * then 32 E4M3 values. As with Q8_0, each half-wave holds the 8-byte slice
++ * 16*part + 8*h of every 32-value sub-block j and the eight scale bytes; the
++ * matrix-core product sees exact FP16 weights (E4M3 values are a subset of
++ * FP16, scaled by a power of two). Blocks are 264 bytes, so loads are only
++ * byte aligned. */
++struct MXFP8Lane {
++  uint2 qs[8][2];
++  uint32_t scales[2];
++};
++
++struct MXFP8 {
++  static constexpr int kBlockBytes = 8 * 33;
++  static constexpr bool kWide = true;
++  static constexpr bool kHalfBlock = false;
++  using Lane = MXFP8Lane;
++  static __device__ __forceinline__ Lane load(const uint8_t* b, int h,
++                                              int = 0) {
++    Lane q;
++#pragma unroll
++    for (int j = 0; j < 8; ++j)
++#pragma unroll
++      for (int part = 0; part < 2; ++part)
++        q.qs[j][part] = *reinterpret_cast<const uint2*>(
++            b + 33 * j + 1 + 16 * part + 8 * h);
++    uint32_t s0 = 0, s1 = 0;
++#pragma unroll
++    for (int j = 0; j < 4; ++j) {
++      s0 |= (uint32_t)b[33 * j] << (8 * j);
++      s1 |= (uint32_t)b[33 * (j + 4)] << (8 * j);
++    }
++    q.scales[0] = s0;
++    q.scales[1] = s1;
++    return q;
++  }
++  /* E8M0 2^(byte - 127) as two copies of an FP16 bit pattern. */
++  static __device__ __forceinline__ uint32_t scale_half(uint32_t byte) {
++    if (byte == 0 || byte == 255)
++      return 0;
++    int exp = (int)byte - 112;  // (byte - 127) + 15
++    if (exp <= 0)
++      return 0;
++    if (exp >= 31)
++      exp = 30;
++    const uint32_t h = (uint32_t)exp << 10;
++    return h | (h << 16);
++  }
++  static __device__ __forceinline__ uint32_t affine(const Lane& q, int j) {
++    const uint32_t word = j < 4 ? q.scales[0] : q.scales[1];
++    return scale_half((word >> (8 * (j & 3))) & 0xffu);
++  }
++  /* E4M3 (sign, 4-bit exponent, 3-bit mantissa) to an exact FP16 pattern.
++   * Subnormals are m * 2^-9; the eight-entry table follows. */
++  static __device__ __forceinline__ uint32_t e4m3_half(uint32_t c) {
++    const uint32_t sign = (c & 0x80u) << 8;
++    const uint32_t e = (c >> 3) & 15u;
++    const uint32_t m = c & 7u;
++    if (e)
++      return sign | ((e + 8u) << 10) | (m << 7);
++    if (!m)
++      return sign;
++    const uint32_t sub = m == 1   ? 0x1800u
++                         : m == 2 ? 0x1c00u
++                         : m == 3 ? 0x1e00u
++                         : m == 4 ? 0x2000u
++                         : m == 5 ? 0x2100u
++                         : m == 6 ? 0x2200u
++                                  : 0x2300u;
++    return sign | sub;
++  }
++  static __device__ __forceinline__ void decode8(const Lane& q, int j, int part,
++                                                 uint32_t affine,
++                                                 uint32_t* out) {
++    const uint2 raw = q.qs[j][part];
++    const half2_t s = __builtin_bit_cast(half2_t, affine);
++#pragma unroll
++    for (int i = 0; i < 2; ++i) {
++      const uint32_t word = i ? raw.y : raw.x;
++      const uint32_t a = e4m3_half(word & 0xffu);
++      const uint32_t b = e4m3_half((word >> 8) & 0xffu);
++      const uint32_t cc = e4m3_half((word >> 16) & 0xffu);
++      const uint32_t d = e4m3_half((word >> 24) & 0xffu);
++      const half2_t lo =
++          __builtin_bit_cast(half2_t, a | (b << 16)) * s;
++      const half2_t hi =
++          __builtin_bit_cast(half2_t, cc | (d << 16)) * s;
++      out[2 * i] = __builtin_bit_cast(uint32_t, lo);
++      out[2 * i + 1] = __builtin_bit_cast(uint32_t, hi);
++    }
++  }
++};
++
+ /* Lane L's word from lane L ^ 16. With fetch-inactive and bound-control set
+  * the instruction does not keep its destination's old value (every lane is
+  * active here anyway), so the compiler no longer copies or zeroes a
+@@ -697,7 +789,7 @@
+ /* `order` replaces dense_chunks' choice (benchmarks). */
+ int dense_run(int type, const DenseArgs& a, uint32_t io,
+               const DenseChunks* order = nullptr) {
+-  if ((type != 8 && type != 12 && type != 13 && type != 14) ||
++  if ((type != 8 && type != 12 && type != 13 && type != 14 && type != 43) ||
+       a.m % kRows != 0 || a.m2 % kRows != 0 || a.k % 256 != 0 || a.n == 0 ||
+       a.groups == 0 || (a.m2 && a.groups != 1) ||
+       (io & ~(DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_HALF |
+@@ -709,7 +801,8 @@
+   return type == 8    ? dense_io<Q8>(a, io, order)
+          : type == 12 ? dense_io<Q4K>(a, io, order)
+          : type == 13 ? dense_io<Q5K>(a, io, order)
+-                      : dense_io<Q6K>(a, io, order);
++         : type == 14 ? dense_io<Q6K>(a, io, order)
++                      : dense_io<MXFP8>(a, io, order);
+ }
+ 
+ }  // namespace
+diff -ruN a/src/models/deepseek41flash/kernels/rocm/ds41_gemv.hip.cpp b/src/models/deepseek41flash/kernels/rocm/ds41_gemv.hip.cpp
+--- a/src/models/deepseek41flash/kernels/rocm/ds41_gemv.hip.cpp	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/kernels/rocm/ds41_gemv.hip.cpp	2026-12-17 22:57:28.780625747 +0000
+@@ -181,6 +181,80 @@
+ struct RawQ8_0 {
+   uint32_t r[9];
+ };
++/* Native lossless MXFP8 dense projections (33 bytes / 32 values): an E8M0
++ * scale then 32 E4M3 values. The converter repeats each 32x32 tile's scale
++ * byte on every row, so a 32-value block carries its own exponent. */
++template<>
++struct Format<43> {
++  static constexpr int kBlockBytes = 264;  // eight 33-byte blocks / 256
++  static constexpr int kTasks = 8;
++  /* Exact E4M3 -> FP32 by bit construction (no ldexpf in the inner loop):
++   * normals are exponent e+120 with mantissa m<<20; the seven subnormals
++   * m*2^-9 normalize with a leading-bit shift; the sign moves to bit 31. */
++  static __device__ __forceinline__ float E4M3(uint32_t c) {
++    const uint32_t e = (c >> 3) & 15u;
++    const uint32_t m = c & 7u;
++    uint32_t bits;
++    if (e) {
++      bits = ((e + 120u) << 23) | (m << 20);
++    } else if (m) {
++      const uint32_t fl = 31u - __clz(m);
++      bits = ((118u + fl) << 23) | ((m << (23u - fl)) & 0x7fffffu);
++    } else {
++      bits = 0;
++    }
++    return __uint_as_float(bits | ((c & 0x80u) << 24));
++  }
++  static __device__ __forceinline__ void Decode(const uint8_t* b, int t,
++                                                float (&w)[32]) {
++    /* One 256-value block is 264 bytes = 8 x 33-byte lanes. Lane `t` reads
++     * its 33 bytes from nine aligned 32-bit words around its offset (the
++     * 264-byte block is 4-byte aligned and the nine words stay inside it)
++     * and aligns the 32 value bytes with 64-bit funnel shifts, instead of
++     * issuing 33 scalar byte loads. */
++    const uint32_t start = 33u * (uint32_t)t;
++    const uint32_t off = start & 3u;
++    const uint32_t* q =
++        reinterpret_cast<const uint32_t*>(b + (start & ~3u));
++    const uint4 a0 = *reinterpret_cast<const uint4*>(q);
++    const uint4 a1 = *reinterpret_cast<const uint4*>(q + 4);
++    const uint32_t q8 = q[8];
++    const uint32_t sb = (a0.x >> (8u * off)) & 0xffu;
++    const uint32_t shift = (off + 1u) * 8u;
++    const uint64_t pairs[8] = {
++        (uint64_t(a0.y) << 32) | a0.x, (uint64_t(a0.z) << 32) | a0.y,
++        (uint64_t(a0.w) << 32) | a0.z, (uint64_t(a1.x) << 32) | a0.w,
++        (uint64_t(a1.y) << 32) | a1.x, (uint64_t(a1.z) << 32) | a1.y,
++        (uint64_t(a1.w) << 32) | a1.z, (uint64_t(q8) << 32) | a1.w,
++    };
++    /* E8M0 2^(sb-127) as a float bit pattern; 0/255 are zero in the
++     * matrix-core path too (see dense_f16's MXFP8 scale_half). */
++    const float scale = (sb == 0 || sb == 255)
++                            ? 0.0f
++                            : __uint_as_float(sb << 23);
++#pragma unroll
++    for (int i = 0; i < 8; ++i) {
++      const uint32_t word = static_cast<uint32_t>(pairs[i] >> shift);
++#pragma unroll
++      for (int j = 0; j < 4; ++j)
++        w[4 * i + j] = E4M3((word >> (8 * j)) & 0xffu) * scale;
++    }
++  }
++  static __device__ __forceinline__ float Dot(float acc, const float (&w)[32],
++                                              int t, const float* x) {
++    return Accumulate<32>(acc, w, x + 32 * t);
++  }
++  static __device__ __forceinline__ void Dot4(float* acc, const float (&w)[32],
++                                              int t, const float* x0,
++                                              uint64_t x_stride) {
++    const float* p0 = x0 + 32 * t;
++    const float* p1 = p0 + x_stride;
++    const float* p2 = p1 + x_stride;
++    const float* p3 = p2 + x_stride;
++    Accumulate4<32>(acc, w, p0, p1, p2, p3);
++  }
++};
++
+ template<>
+ struct Format<8> {  // Q8_0, eight 34-byte blocks per 256 values
+   static constexpr int kBlockBytes = 272;
+@@ -781,6 +855,9 @@
+     case 14:
+       return dispatch<14>(w, w_up, limit, x, y, m, k, rows_per_x, slices,
+                           second, tokens);
++    case 43:
++      return dispatch<43>(w, w_up, limit, x, y, m, k, rows_per_x, slices,
++                          second, tokens);
+     default:
+       return 1;
+   }
+@@ -1175,8 +1252,9 @@
+  * lane) + 16 B/row FP16 scales (8 per row, 1 per 4 lanes). Total 18.6 MB for
+  * 129,280 rows, fitting inside gfx1151's 32 MiB MALL across sequential slots.
+  */
++template <bool kBF16>
+ __global__ void __launch_bounds__(256)
+-    quantize_markov_q4_kernel(const _Float16* __restrict__ w2,
++    quantize_markov_q4_kernel(const uint16_t* __restrict__ w2,
+                               uint32_t* __restrict__ dst_qs,
+                               uint16_t* __restrict__ dst_scales,
+                               uint32_t vocab) {
+@@ -1187,12 +1265,13 @@
+     return;
+   const uint4 packed =
+       reinterpret_cast<const uint4*>(w2 + (uint64_t)row * 256)[lane];
+-  const _Float16* h = reinterpret_cast<const _Float16*>(&packed);
++  const uint16_t* h = reinterpret_cast<const uint16_t*>(&packed);
+   float v[8];
+   float amax = 0.0f;
+ #pragma unroll
+   for (int e = 0; e < 8; ++e) {
+-    v[e] = (float)h[e];
++    v[e] = kBF16 ? __uint_as_float((uint32_t)h[e] << 16)
++                 : (float)reinterpret_cast<const _Float16*>(&packed)[e];
+     amax = fmaxf(amax, fabsf(v[e]));
+   }
+   amax = fmaxf(amax, __shfl_xor(amax, 1, kWave));
+@@ -1760,14 +1839,18 @@
+   return 1;
+ }
+ 
+-extern "C" int ds41_v41_quantize_markov_q4(const uint16_t* w2_f16,
++extern "C" int ds41_v41_quantize_markov_q4(const uint16_t* w2,
+                                            uint32_t* dst_qs,
+                                            uint16_t* dst_scales,
+-                                           uint32_t vocab) {
+-  if (!w2_f16 || !dst_qs || !dst_scales || vocab == 0)
++                                           uint32_t vocab, int bf16) {
++  if (!w2 || !dst_qs || !dst_scales || vocab == 0)
+     return 1;
+-  quantize_markov_q4_kernel<<<(vocab + 7) / 8, 256>>>(
+-      reinterpret_cast<const _Float16*>(w2_f16), dst_qs, dst_scales, vocab);
++  if (bf16)
++    quantize_markov_q4_kernel<true><<<(vocab + 7) / 8, 256>>>(
++        w2, dst_qs, dst_scales, vocab);
++  else
++    quantize_markov_q4_kernel<false><<<(vocab + 7) / 8, 256>>>(
++        w2, dst_qs, dst_scales, vocab);
+   const hipError_t err = hipGetLastError();
+   if (err == hipSuccess)
+     return 0;
+diff -ruN a/src/models/deepseek41flash/kernels/rocm/ds41_v41.h b/src/models/deepseek41flash/kernels/rocm/ds41_v41.h
+--- a/src/models/deepseek41flash/kernels/rocm/ds41_v41.h	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/kernels/rocm/ds41_v41.h	2026-12-17 22:57:28.781625776 +0000
+@@ -29,6 +29,14 @@
+ /* out[t, r] = sum_k W[r, k] * x[t, k]; W is row-major BF16 or F32. */
+ int ds41_v41_matmul_bf16(const uint16_t* w, const float* x, float* out,
+                          uint32_t rows, uint32_t k, uint32_t n);
++/* The same product for 1..8 tokens, with each BF16 weight row read once for
++ * all tokens. x is [n][groups][k] and out is [n][groups][m] (rows =
++ * groups * m); this is the grouped attention-output layout the drafter uses.
++ * Every token's sums and reduction are the ones a single-token
++ * ds41_v41_matmul_bf16 launch makes (the drafter's row invariance). */
++int ds41_v41_matmul_bf16_batch(const uint16_t* w, const float* x, float* out,
++                               uint32_t rows, uint32_t k, uint32_t n,
++                               uint32_t groups, uint32_t m);
+ /* F16 weights, the same per-row sums as F32 weights (the conversion is exact).
+  */
+ int ds41_v41_matmul_f16(const uint16_t* w, const float* x, float* out,
+@@ -77,8 +85,9 @@
+                         uint32_t k, uint32_t n);
+ int ds41_v41_dense_f16_q2s64(const void* w, const float* x, float* out,
+                              uint32_t m, uint32_t n, uint32_t k);
+-int ds41_v41_quantize_markov_q4(const uint16_t* w2_f16, uint32_t* dst_qs,
+-                                uint16_t* dst_scales, uint32_t vocab);
++int ds41_v41_quantize_markov_q4(const uint16_t* w2, uint32_t* dst_qs,
++                                uint16_t* dst_scales, uint32_t vocab,
++                                int bf16);
+ int ds41_v41_markov_q4_rerank(const uint32_t* w2_qs, const uint16_t* w2_scales,
+                               const float* markov_x, const float* approx_logits,
+                               int exact_type, const void* exact_w,
+@@ -144,7 +153,7 @@
+     float* y, uint32_t m, uint32_t k, const void* const* w_table = nullptr,
+     const void* const* w_up_table = nullptr, int zero_dropped = 1);
+ 
+-/* Batched dense projections (Q5_K, Q6_K, Q8_0) on the FP16 matrix cores: for
++/* Batched dense projections (Q5_K, Q6_K, Q8_0, MXFP8) on the FP16 matrix cores: for
+  * each group z < groups, out[t, z m + r] = W_z[r] . x[t, z k : z k + k] over n
+  * tokens, W_z the z-th [m][k] matrix stored back to back; x rows hold groups *
+  * k floats, rounded to FP16 as they are staged, and out rows groups * m floats;
+@@ -212,6 +221,10 @@
+     const void* const* w_up_table, int32_t lo, int32_t hi, int sorted);
+ /* y[0:n] = x[0:n] rounded to FP16 (bits). */
+ int ds41_v41_to_half(const float* x, uint16_t* y, uint64_t n);
++/* The exact inverse of the widening: y[i] is the value x[i] holds, so a
++ * consumer that must see the rows an FP16 projection read gets them without a
++ * second float computation. */
++int ds41_v41_from_half(const uint16_t* x, float* y, uint64_t n);
+ /* Host side: rows[slots], bounds[n_experts + 1] and tiles (at most
+  * slots / tile_slots + n_experts entries) from the slot experts ids[slots],
+  * tile_slots per tile; negative
+@@ -583,6 +596,14 @@
+                                const float* markov_x, const float* w,
+                                const float* bias, uint32_t dim, uint32_t rank,
+                                uint32_t row, float* out);
++/* margin[r] = top1 - top2 finite logit of row r of logits (rows of n),
++ * clamped to [0, 100]; 100 when only one finite value exists, 0 when none. */
++int ds41_v41_logit_margin(const float* logits, uint32_t n, uint32_t rows,
++                          float* out);
++/* Activation calibration: acc[0:cols] += sum over rows of x[r, c]^2, with x
++ * row-major [rows][cols]. Used by the env-gated Turbo imatrix capture. */
++int ds41_v41_accumulate_sq_cols(const float* x, uint32_t cols, uint32_t rows,
++                                float* acc);
+ int ds41_v41_markov_argmax(const uint16_t* w2, const float* x,
+                            const float* logits, uint32_t n, float* cand_v,
+                            int32_t* cand_i, int32_t* tokens, uint32_t index);
+diff -ruN a/src/models/deepseek41flash/kernels/rocm/ds41_v41.hip.cpp b/src/models/deepseek41flash/kernels/rocm/ds41_v41.hip.cpp
+--- a/src/models/deepseek41flash/kernels/rocm/ds41_v41.hip.cpp	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/kernels/rocm/ds41_v41.hip.cpp	2026-12-17 22:57:28.781625776 +0000
+@@ -299,6 +299,60 @@
+     out[(uint64_t)t * rows + row] = acc;
+ }
+ 
++/* matmul_bf16_vec8_kernel for up to eight tokens of one row: a wave loads
++ * the BF16 weight row once and folds it into one accumulator per token. The
++ * per-token order (K tiles, lane reduction) is the single-token kernel's, so
++ * a token's result does not depend on which other tokens share the launch.
++ * The drafter's six-row attention output projection uses this instead of one
++ * weight read per token. */
++template <int kTokens>
++__global__ void matmul_bf16_vec8_batch_kernel(const uint16_t* w,
++                                              const float* x, float* out,
++                                              uint32_t rows, uint32_t k,
++                                              uint32_t n, uint32_t groups,
++                                              uint32_t m) {
++  const uint32_t row =
++      blockIdx.x * (blockDim.x / warpSize) + threadIdx.x / warpSize;
++  if (row >= rows)
++    return;
++  const uint32_t lane = threadIdx.x % warpSize;
++  const uint32_t group = row / m;  // weight rows [group][m][k]
++  const uint4* r = reinterpret_cast<const uint4*>(w + (uint64_t)row * k);
++  float acc[kTokens] = {};
++  /* Four weight rows in flight per lane, as the single-token kernel: the
++   * weight is decoded once and each token's FP32 input (its own group's
++   * slice) is folded in. */
++#pragma unroll 4
++  for (uint32_t i = lane; i < k / 8; i += warpSize) {
++    const uint4 packed = r[i];
++    const uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
++    float wv[8];
++#pragma unroll
++    for (uint32_t e = 0; e < 4; e++) {
++      wv[2 * e] = __uint_as_float(words[e] << 16);
++      wv[2 * e + 1] = __uint_as_float(words[e] & 0xffff0000u);
++    }
++#pragma unroll
++    for (int t = 0; t < kTokens; t++) {
++      if (t >= (int)n)
++        continue;
++      const float4* xt = reinterpret_cast<const float4*>(
++          x + ((uint64_t)t * groups + group) * k);
++      acc[t] = bf16_dot8_fma(acc[t], wv, xt[2 * i], xt[2 * i + 1]);
++    }
++  }
++#pragma unroll
++  for (int t = 0; t < kTokens; t++) {
++    if (t >= (int)n)
++      continue;
++    float v = acc[t];
++    for (int o = warpSize / 2; o > 0; o >>= 1)
++      v += __shfl_xor(v, o);
++    if (lane == 0)
++      out[(uint64_t)t * rows + row] = v;
++  }
++}
++
+ /* Batched BF16 matmul on the matrix cores. Each FP32 activation splits into
+  * three bfloat16 terms (hi + mid + lo, rounded in turn: together they carry
+  * the full FP32 mantissa), so every product with a BF16 weight is exact. The
+@@ -4010,6 +4064,21 @@
+   return launch_ok("bf16 matmul");
+ }
+ 
++extern "C" int ds41_v41_matmul_bf16_batch(const uint16_t* w, const float* x,
++                                          float* out, uint32_t rows,
++                                          uint32_t k, uint32_t n,
++                                          uint32_t groups, uint32_t m) {
++  if (!w || !x || !out || rows == 0 || k == 0 || k % 256 != 0 || n == 0 ||
++      n > 8 || groups == 0 || m == 0 || rows != groups * m ||
++      (uintptr_t)w % 16 != 0 || (uintptr_t)x % 16 != 0)
++    return 1;
++  const uint32_t rows_per_block = kThreads / 32;
++  const dim3 grid((rows + rows_per_block - 1) / rows_per_block);
++  matmul_bf16_vec8_batch_kernel<8>
++      <<<grid, kThreads>>>(w, x, out, rows, k, n, groups, m);
++  return launch_ok("bf16 batch matmul");
++}
++
+ extern "C" int ds41_v41_matmul_f16(const uint16_t* w, const float* x,
+                                    float* out, uint32_t rows, uint32_t k,
+                                    uint32_t n) {
+@@ -4284,6 +4353,78 @@
+   return launch_ok("dspark confidence");
+ }
+ 
++/* Top-1 minus top-2 finite logit of each row: one 1024-thread block per row,
++ * tracking the two largest values per thread and merging them in shared
++ * memory. Ties (including duplicate maxima) give a zero margin. */
++__global__ void __launch_bounds__(1024)
++    logit_margin_kernel(const float* x, uint32_t n, float* out) {
++  const uint32_t row = blockIdx.x;
++  const float* r = x + (uint64_t)row * n;
++  float m1 = -INFINITY, m2 = -INFINITY;
++  for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
++    const float v = r[i];
++    if (!isfinite(v))
++      continue;
++    if (v > m1) {
++      m2 = m1;
++      m1 = v;
++    } else if (v > m2) {
++      m2 = v;
++    }
++  }
++  __shared__ float s1[1024], s2[1024];
++  s1[threadIdx.x] = m1;
++  s2[threadIdx.x] = m2;
++  __syncthreads();
++  for (uint32_t stride = blockDim.x / 2; stride > 0; stride >>= 1) {
++    if (threadIdx.x < stride) {
++      const float a1 = s1[threadIdx.x], a2 = s2[threadIdx.x];
++      const float b1 = s1[threadIdx.x + stride], b2 = s2[threadIdx.x + stride];
++      s1[threadIdx.x] = fmaxf(a1, b1);
++      s2[threadIdx.x] = fmaxf(fminf(a1, b1), fmaxf(a2, b2));
++    }
++    __syncthreads();
++  }
++  if (threadIdx.x == 0) {
++    float margin = 0.0f;
++    if (isfinite(s1[0]) && isfinite(s2[0]))
++      margin = fmaxf(0.0f, fminf(100.0f, s1[0] - s2[0]));
++    else if (isfinite(s1[0]))
++      margin = 100.0f;
++    out[row] = margin;
++  }
++}
++
++extern "C" int ds41_v41_logit_margin(const float* logits, uint32_t n,
++                                     uint32_t rows, float* out) {
++  if (!logits || !out || !n || !rows)
++    return 1;
++  logit_margin_kernel<<<rows, 1024>>>(logits, n, out);
++  return launch_ok("logit margin");
++}
++
++__global__ void accumulate_sq_cols_kernel(const float* x, uint32_t cols,
++                                          uint32_t rows, float* acc) {
++  const uint32_t c = blockIdx.x * blockDim.x + threadIdx.x;
++  if (c >= cols)
++    return;
++  float s = 0.0f;
++  for (uint32_t r = 0; r < rows; ++r) {
++    const float v = x[(uint64_t)r * cols + c];
++    s += v * v;
++  }
++  acc[c] += s;
++}
++
++extern "C" int ds41_v41_accumulate_sq_cols(const float* x, uint32_t cols,
++                                           uint32_t rows, float* acc) {
++  if (!x || !acc || !cols || !rows)
++    return 1;
++  const uint32_t threads = 256, blocks = (cols + threads - 1) / threads;
++  accumulate_sq_cols_kernel<<<blocks, threads>>>(x, cols, rows, acc);
++  return launch_ok("accumulate sq cols");
++}
++
+ extern "C" int ds41_v41_sample_row(const float* logits, uint32_t n,
+                                    const ds41_v41_proposal* q,
+                                    const uint32_t* mask, float temperature,
+diff -ruN a/src/models/deepseek41flash/tests/mmq_typed_test.cpp b/src/models/deepseek41flash/tests/mmq_typed_test.cpp
+--- a/src/models/deepseek41flash/tests/mmq_typed_test.cpp	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/tests/mmq_typed_test.cpp	2026-12-17 22:57:28.784625861 +0000
+@@ -1367,7 +1367,7 @@
+       Alloc(&d_scratch, DS41_V41_MARKOV_RERANK_SCRATCH_BYTES) == hipSuccess &&
+       (d_draw = Device(draw_vec)) != nullptr;
+   ok = ok && ds41_v41_quantize_q2s64(t.type, dw, dq2, M, K) == 0 &&
+-       ds41_v41_quantize_markov_q4(dw2, d_qs, d_sc, M) == 0 &&
++       ds41_v41_quantize_markov_q4(dw2, d_qs, d_sc, M, 0) == 0 &&
+        ds41_v41_gemv(t.type, dw, dx, y_exact, M, K, 0, 8, N, K, M) == 0 &&
+        ds41_v41_gemv_q2s64(dq2, dx, y_approx5, M, K, N) == 0 &&
+        ds41_v41_gemv_q2s64(dq2, dx + 2 * K, y_approx1, M, K, 1) == 0;
+diff -ruN a/src/models/deepseek41flash/tests/native_gemv_test.cpp b/src/models/deepseek41flash/tests/native_gemv_test.cpp
+--- a/src/models/deepseek41flash/tests/native_gemv_test.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/src/models/deepseek41flash/tests/native_gemv_test.cpp	2026-12-17 21:19:57.454469938 +0000
+@@ -0,0 +1,255 @@
++// Synthetic exactness/behaviour checks for the v0.4 native decode kernels:
++// MXFP8 dense GEMV and MXFP4 routed-expert GEMV, decoded against an
++// independent CPU reference. These validate the GGUF block layouts and the
++// kernels without any model file; full-model validation is separate.
++#include <hip/hip_runtime.h>
++
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <random>
++#include <vector>
++
++#include "ds41_v41.h"
++
++namespace {
++
++int failures = 0;
++
++void Expect(bool ok, const char* what) {
++  if (!ok) {
++    std::fprintf(stderr, "FAIL: %s\n", what);
++    ++failures;
++  }
++}
++
++float E4M3(uint32_t c) {
++  const int e = (int)((c >> 3) & 15u), m = (int)(c & 7u);
++  const float x = e == 0 ? std::ldexp((float)m, -9)
++                         : std::ldexp((float)(8 + m), e - 10);
++  return (c & 0x80u) ? -x : x;
++}
++
++float E2M1(uint32_t c) {
++  const float mag[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
++  const float v = mag[c & 7u];
++  return (c & 8u) ? -v : v;
++}
++
++// One MXFP8 row block: E8M0 scale then 32 E4M3.
++float DecodeMxfp8(const uint8_t* p, int i) {
++  const float scale = std::ldexp(1.0f, (int)p[0] - 127);
++  return E4M3(p[1 + i]) * scale;
++}
++
++// One MXFP4 block: value i<16 is the low nibble of qs[i], i>=16 the high
++// nibble of qs[i-16].
++float DecodeMxfp4(const uint8_t* p, int i) {
++  const float scale = std::ldexp(1.0f, (int)p[0] - 127);
++  const uint32_t code = i < 16 ? (p[1 + i] & 0x0Fu) : (p[1 + i - 16] >> 4);
++  return E2M1(code) * scale;
++}
++
++std::vector<float> Reference(const std::vector<uint8_t>& w, int m, int k,
++                             int block_bytes, int block_values,
++                             const std::vector<float>& x, bool mxfp4) {
++  std::vector<float> y((size_t)m);
++  for (int r = 0; r < m; ++r) {
++    const uint8_t* row = w.data() + (size_t)r * (k / block_values) * block_bytes;
++    float acc = 0.0f;
++    for (int b = 0; b < k / block_values; ++b)
++      for (int i = 0; i < block_values; ++i) {
++        const float v = mxfp4 ? DecodeMxfp4(row + (size_t)b * block_bytes, i)
++                              : DecodeMxfp8(row + (size_t)b * block_bytes, i);
++        acc += v * x[(size_t)b * block_values + i];
++      }
++    y[(size_t)r] = acc;
++  }
++  return y;
++}
++
++bool Close(const std::vector<float>& a, const std::vector<float>& b) {
++  double scale = 1e-12;
++  for (float v : b) scale = std::max(scale, (double)std::fabs(v));
++  for (size_t i = 0; i < a.size(); ++i)
++    if (std::fabs(a[i] - b[i]) > 2e-3 * scale) return false;
++  return true;
++}
++
++}  // namespace
++
++int main() {
++  int devices = 0;
++  if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
++    std::printf("no HIP device\n");
++    return 77;
++  }
++  std::mt19937 rng(1214);
++  const int m = 64, k = 256;
++  std::vector<float> x((size_t)k);
++  std::normal_distribution<float> normal;
++  for (auto& v : x) v = normal(rng);
++
++  // --- MXFP8 dense GEMV (type 43), 33 bytes / 32 values -------------------
++  {
++    const int blocks = k / 32;
++    std::vector<uint8_t> w((size_t)m * blocks * 33);
++    for (size_t r = 0; r < (size_t)m; ++r)
++      for (int b = 0; b < blocks; ++b) {
++        uint8_t* p = w.data() + (r * blocks + b) * 33;
++        p[0] = (uint8_t)(122 + rng() % 12);  // 2^-5 .. 2^6
++        for (int i = 0; i < 32; ++i) {
++          uint8_t c = (uint8_t)(rng() & 0xFF);
++          if (c == 0x7F || c == 0xFF) c = 0x3E;
++          p[1 + i] = c;
++        }
++      }
++    const auto ref = Reference(w, m, k, 33, 32, x, false);
++    void* dw = nullptr;
++    float* dy = nullptr;
++    float* dx = nullptr;
++    if (hipMalloc(&dw, w.size()) != hipSuccess ||
++        hipMalloc(&dy, sizeof(float) * m) != hipSuccess ||
++        hipMalloc(&dx, sizeof(float) * k) != hipSuccess) {
++      std::printf("no device memory\n");
++      return 77;
++    }
++    (void)hipMemcpy(dw, w.data(), w.size(), hipMemcpyHostToDevice);
++    (void)hipMemcpy(dx, x.data(), sizeof(float) * k, hipMemcpyHostToDevice);
++    const int rc = ds41_v41_gemv(43, dw, dx, dy, m, k, 0, 8, 1, k, m);
++    std::vector<float> got((size_t)m);
++    (void)hipMemcpy(got.data(), dy, sizeof(float) * m, hipMemcpyDeviceToHost);
++    Expect(rc == 0, "MXFP8 GEMV launches");
++    Expect(Close(got, ref), "MXFP8 GEMV matches the CPU decode");
++    (void)hipFree(dw);
++    (void)hipFree(dy);
++    (void)hipFree(dx);
++  }
++
++  // --- MXFP4 routed expert (type 39), 17 bytes / 32 values ---------------
++  {
++    const int blocks = k / 32;
++    std::vector<uint8_t> w((size_t)m * blocks * 17);
++    for (size_t r = 0; r < (size_t)m; ++r)
++      for (int b = 0; b < blocks; ++b) {
++        uint8_t* p = w.data() + (r * blocks + b) * 17;
++        p[0] = (uint8_t)(122 + rng() % 12);
++        for (int i = 0; i < 16; ++i) p[1 + i] = (uint8_t)(rng());
++      }
++    const auto ref = Reference(w, m, k, 17, 32, x, true);
++    void* dw = nullptr;
++    float* dy = nullptr;
++    float* dx = nullptr;
++    int32_t* ids = nullptr;
++    if (hipMalloc(&dw, w.size()) != hipSuccess ||
++        hipMalloc(&dy, sizeof(float) * m) != hipSuccess ||
++        hipMalloc(&dx, sizeof(float) * k) != hipSuccess ||
++        hipMalloc(&ids, sizeof(int32_t)) != hipSuccess) {
++      std::printf("no device memory\n");
++      return 77;
++    }
++    (void)hipMemcpy(dw, w.data(), w.size(), hipMemcpyHostToDevice);
++    (void)hipMemcpy(dx, x.data(), sizeof(float) * k, hipMemcpyHostToDevice);
++    const int32_t one = 0;
++    (void)hipMemcpy(ids, &one, sizeof(one), hipMemcpyHostToDevice);
++    const uint64_t expert_bytes = (uint64_t)m * k / 32 * 17;
++    const int rc = ds41_v41_gemv_experts(39, dw, expert_bytes, ids, 1, dx,
++                                         k, 1, dy, m, k, nullptr, 0);
++    std::vector<float> got((size_t)m);
++    (void)hipMemcpy(got.data(), dy, sizeof(float) * m, hipMemcpyDeviceToHost);
++    Expect(rc == 0, "MXFP4 expert GEMV launches");
++    Expect(Close(got, ref), "MXFP4 expert GEMV matches the CPU decode");
++    (void)hipFree(dw);
++    (void)hipFree(dy);
++    (void)hipFree(dx);
++    (void)hipFree(ids);
++  }
++
++  // --- MXFP8 dense matrix-core batch (type 43): 16 tokens, 256 rows -------
++  {
++    const int dm = 256, dk = 256, dn = 16;
++    const int blocks = dk / 32;
++    std::vector<uint8_t> w((size_t)dm * blocks * 33);
++    for (size_t r = 0; r < (size_t)dm; ++r)
++      for (int b = 0; b < blocks; ++b) {
++        uint8_t* ptr = w.data() + (r * blocks + b) * 33;
++        ptr[0] = (uint8_t)(122 + rng() % 12);
++        for (int i = 0; i < 32; ++i) {
++          uint8_t c = (uint8_t)(rng() & 0xFF);
++          if (c == 0x7F || c == 0xFF) c = 0x3E;
++          ptr[1 + i] = c;
++        }
++      }
++    std::vector<float> xb((size_t)dn * dk);
++    for (auto& v : xb)
++      v = std::nearbyint(normal(rng) * 16.0f) / 16.0f;  // exact in FP16
++    void *dw = nullptr, *dx = nullptr, *dy = nullptr;
++    if (hipMalloc(&dw, w.size()) != hipSuccess ||
++        hipMalloc(&dx, xb.size() * sizeof(float)) != hipSuccess ||
++        hipMalloc(&dy, (size_t)dn * dm * sizeof(float)) != hipSuccess) {
++      std::printf("no device memory\n");
++      return 77;
++    }
++    (void)hipMemcpy(dw, w.data(), w.size(), hipMemcpyHostToDevice);
++    (void)hipMemcpy(dx, xb.data(), xb.size() * sizeof(float),
++                    hipMemcpyHostToDevice);
++    const int rc = ds41_v41_dense_f16(43, dw, dx, dy, dm, dn, dk, 1, 0);
++    std::vector<float> got((size_t)dn * dm);
++    (void)hipMemcpy(got.data(), dy, got.size() * sizeof(float),
++                    hipMemcpyDeviceToHost);
++    Expect(rc == 0, "MXFP8 dense matrix-core launches");
++    bool all_close = true;
++    for (int t = 0; t < dn && all_close; ++t) {
++      std::vector<float> row(xb.begin() + (size_t)t * dk,
++                             xb.begin() + (size_t)(t + 1) * dk);
++      const auto ref = Reference(w, dm, dk, 33, 32, row, false);
++      std::vector<float> out(got.begin() + (size_t)t * dm,
++                             got.begin() + (size_t)(t + 1) * dm);
++      if (!Close(out, ref)) all_close = false;
++    }
++    Expect(all_close, "MXFP8 dense matrix-core matches the CPU decode");
++    (void)hipFree(dw);
++    (void)hipFree(dx);
++    (void)hipFree(dy);
++  }
++
++  // --- DSpark logit margin kernel -----------------------------------------
++  {
++    const uint32_t n = 4096, rows = 3;
++    std::vector<float> x((size_t)rows * n, -3.0f);
++    x[0 * n + 17] = 5.0f;
++    x[0 * n + 900] = 2.5f;
++    x[1 * n + 40] = 4.0f;
++    x[1 * n + 41] = 4.0f;  // tie -> zero margin
++    for (uint32_t i = 2 * n; i < 3 * n; ++i) x[i] = -INFINITY;
++    x[2 * n + 7] = 1.0f;   // single finite value -> 100 clamp
++    void* dx = nullptr;
++    void* dm = nullptr;
++    if (hipMalloc(&dx, x.size() * sizeof(float)) != hipSuccess ||
++        hipMalloc(&dm, rows * sizeof(float)) != hipSuccess) {
++      std::printf("no device memory\n");
++      return 77;
++    }
++    (void)hipMemcpy(dx, x.data(), x.size() * sizeof(float),
++                    hipMemcpyHostToDevice);
++    const int rc = ds41_v41_logit_margin(static_cast<const float*>(dx), n,
++                                         rows, static_cast<float*>(dm));
++    std::vector<float> m(rows);
++    (void)hipMemcpy(m.data(), dm, rows * sizeof(float),
++                    hipMemcpyDeviceToHost);
++    Expect(rc == 0, "logit margin launches");
++    Expect(std::fabs(m[0] - 2.5f) < 1e-4f, "logit margin top1-top2");
++    Expect(std::fabs(m[1]) < 1e-4f, "logit margin ties are zero");
++    Expect(std::fabs(m[2] - 100.0f) < 1e-4f, "logit margin single finite");
++    (void)hipFree(dx);
++    (void)hipFree(dm);
++  }
++
++  if (failures) {
++    std::fprintf(stderr, "%d native GEMV check(s) failed\n", failures);
++    return 1;
++  }
++  std::printf("native GEMV: MXFP8 and MXFP4 match the CPU decode\n");
++  return 0;
++}
+diff -ruN a/src/models/deepseek41flash/tools/probe/gemv_bench.cpp b/src/models/deepseek41flash/tools/probe/gemv_bench.cpp
+--- a/src/models/deepseek41flash/tools/probe/gemv_bench.cpp	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/tools/probe/gemv_bench.cpp	2026-12-17 22:57:28.784625861 +0000
+@@ -95,6 +95,8 @@
+     dense = {14, 210, 256, 208};
+   else if (argc > 1 && std::strcmp(argv[1], "Q8_0") == 0)
+     dense = {8, 34, 32, 0};
++  else if (argc > 1 && std::strcmp(argv[1], "MXFP8") == 0)
++    dense = {43, 264, 256, 0};
+   else if (argc > 1 && std::strcmp(argv[1], "Q5_K") != 0)
+     return 2;
+   const Shape shapes[] = {

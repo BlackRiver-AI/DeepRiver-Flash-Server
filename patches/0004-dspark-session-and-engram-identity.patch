@@ -1,0 +1,546 @@
+diff -ruN a/src/models/deepseek41flash/runner.cpp b/src/models/deepseek41flash/runner.cpp
+--- a/src/models/deepseek41flash/runner.cpp	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/runner.cpp	2026-12-18 00:30:41.423410777 +0000
+@@ -7,7 +7,10 @@
+ #include <chrono>
+ #include <cstddef>
+ #include <cstdint>
++#include <cstdlib>
+ #include <exception>
++#include <filesystem>
++#include <fstream>
+ #include <gufo/ext/component_cache_resources.hpp>
+ #include <gufo/ext/experimental/device_lora.hpp>
+ #include <gufo/ext/experimental/expert_stream.hpp>
+@@ -17,6 +20,7 @@
+ #include <gufo/ext/host.hpp>
+ #include <gufo/ext/host_budget.hpp>
+ #include <gufo/ext/json.hpp>
++#include <gufo/ext/sha256.hpp>
+ #include <gufo/ext/text.hpp>
+ #include <limits>
+ #include <map>
+@@ -94,6 +98,62 @@
+ // or the prompt's end, so these checkpoints differ from a whole-prompt replay.
+ constexpr std::string_view kPrefillPolicy = "decoder-swa-replay-140-per-pass";
+ 
++/* External Engram identity: SHA-256 of the whole table, cached in a sidecar
++ * record keyed by size and mtime so a replaced table never inherits the old
++ * identity. The embedded table keeps the short literal key. */
++struct EngramDigest {
++  std::string sha256;
++  std::uint64_t bytes = 0;
++  bool from_cache = false;
++};
++
++EngramDigest EngramFileDigest(const std::filesystem::path& path) {
++  EngramDigest out;
++  std::error_code ec;
++  const auto size = std::filesystem::file_size(path, ec);
++  if (ec)
++    return out;
++  out.bytes = size;
++  const auto mtime = std::filesystem::last_write_time(path, ec);
++  const auto stamp =
++      ec ? std::int64_t{0}
++         : static_cast<std::int64_t>(mtime.time_since_epoch().count());
++  const auto record_path = std::filesystem::path(path.string() + ".sha256");
++  std::string cached_size, cached_stamp, cached_digest;
++  if (std::ifstream in(record_path); in) {
++    std::string line;
++    if (std::getline(in, line)) {
++      std::istringstream fields(line);
++      if (fields >> cached_size >> cached_stamp >> cached_digest &&
++          cached_size == std::to_string(out.bytes) &&
++          cached_stamp == std::to_string(stamp) && cached_digest.size() == 64) {
++        out.sha256 = cached_digest;
++        out.from_cache = true;
++        return out;
++      }
++    }
++  }
++  try {
++    out.sha256 = gufo::crypto::Sha256FileHex(path);
++  } catch (...) {
++    out.sha256 = "unreadable";
++    return out;
++  }
++  if (std::ofstream record(record_path, std::ios::trunc); record)
++    record << out.bytes << ' ' << stamp << ' ' << out.sha256 << '\n';
++  return out;
++}
++
++std::string EngramIdentityKey() {
++  const char* path = std::getenv("DS41_ENGRAM_PATH");
++  if (!path || !*path)
++    return "embedded";
++  const EngramDigest d = EngramFileDigest(std::filesystem::path(path));
++  std::ostringstream key;
++  key << "external;sha256=" << d.sha256 << ";bytes=" << d.bytes;
++  return key.str();
++}
++
+ std::vector<std::uint8_t> CompatibilityIdentity(
+     std::string_view artifact_fingerprint, std::string_view support_fingerprint,
+     std::uint32_t max_context, std::uint32_t max_draft_tokens,
+@@ -121,6 +181,7 @@
+            << "position_policy=absolute-v1\n"
+            << "rope_window_policy=deepseek41-compiled-v1\n"
+            << "adapters=none\n"
++           << "engram=" << EngramIdentityKey() << '\n'
+            << "prefill_policy=" << prefill_policy << '\n'
+            << "support_id=" << ext::kGgufIdentityScheme << ':'
+            << support_fingerprint << '\n'
+@@ -157,10 +218,9 @@
+   explicit WidePrefill(std::shared_ptr<Model> model)
+       : model_(std::move(model)) {}
+ 
+-  // Makes room for the wide rows in the expert cache and maps them when the
+-  // reads they save outweigh what they cost (Worthwhile). Otherwise the
+-  // prompt keeps the default batch; a prompt they do not pay for yet asks
+-  // again at its next pass, with what that pass measured.
++  // Makes room for the wide rows in the expert cache and maps the rows the
++  // prompt needs. BlackRiver maps them for every prompt that wants a wide
++  // pass; the expert cache gives the memory back when the host is tight.
+   void Acquire(Session& session, std::size_t remaining) {
+     const std::lock_guard lock(mutex_);
+     auto* store = model_->ExpertStore();
+@@ -171,9 +231,12 @@
+     const std::uint64_t need =
+         bytes + (store ? store->FloorBytes() : 0) + kWidePrefillMarginBytes;
+     const std::uint64_t available = ext::HostAvailableBytes();
+-    if (store && !Worthwhile(store->GetStats(), remaining, bytes,
+-                             available < need ? need - available : 0))
+-      return;
++    /* BlackRiver: always take the wide pass for a prompt that wants one.
++     * Upstream's Worthwhile gate stayed on narrow passes for models whose
++     * experts are mostly cached here, costing ~30% of 4K prefill on mixed
++     * Flash and ~40% on Native; the wider pass also cuts passes over dense
++     * weights and attention. Partial mapping keeps the cost proportional to
++     * the prompt, and the store gives memory back when the host is tight. */
+     const std::uint64_t released =
+         store && available < need ? store->Release(need - available) : 0;
+     const bool held = store && available < need;
+@@ -261,75 +324,6 @@
+   }
+ 
+ private:
+-  // Whether wide passes for the `remaining` rows of a prompt save more than
+-  // their `bytes` of rows cost, with `evicted` bytes of the expert cache given
+-  // back for them. Wide passes save the reads a prompt's default passes
+-  // repeat: the experts its rows route to that the cache does not hold. A
+-  // cache that holds most of what prompts route (UD-IQ2_XXS on a 128 GiB
+-  // Strix Halo: 2.0-2.6 MiB read per prompt row, 6.8 on the first, cold
+-  // prompt) leaves too few to pay for the rows, which also take the pages the
+-  // cache and the page cache would use; one that misses much more
+-  // (UD-Q4_K_XL streamed on 192 GiB: 17-20 MiB per row) gains. Such a model
+-  // still keeps default passes where the rows cost more than twice the read
+-  // wait they could save: their mapping at what this host charged for new GPU
+-  // pages (the wide rows' own maps, else the expert cache's), and the evicted
+-  // experts mapped and read again as later misses need them. A 128 GiB Strix
+-  // Halo serving from GTT makes GPU pages at 0.6-0.8 GB/s.
+-  bool Worthwhile(const expert_stream::Stats& stats, std::uint64_t remaining,
+-                  std::uint64_t bytes, std::uint64_t evicted) const {
+-    // Below this the default passes have not measured enough to go by; the
+-    // prompt's first pass adds its own rows.
+-    constexpr std::uint64_t kMinMeasuredRows = 256;
+-    constexpr std::uint64_t kMinReadBytesPerRow = std::uint64_t{12} << 20;
+-    // The measured wait bounds the saving from above: it comes mostly from
+-    // the first, cold passes, and a pass admits what it reuses, so later
+-    // passes repeat fewer reads.
+-    constexpr double kCostMargin = 2.0;
+-    // A drive rate for evicted experts when the seed measured none.
+-    constexpr double kDefaultReadBytesPerNs = 2.0;
+-    const double rows = static_cast<double>(stats.narrow_tokens);
+-    const double read_per_row =
+-        rows ? static_cast<double>(stats.narrow_bytes_read) / rows : 0.0;
+-    const std::uint64_t narrow =
+-        std::max<std::uint64_t>(model_->PrefillBatch(), 1);
+-    const double narrow_passes =
+-        static_cast<double>((remaining + narrow - 1) / narrow);
+-    const double wide_passes = static_cast<double>(
+-        (remaining + DS41_WIDE_PREFILL_BATCH - 1) / DS41_WIDE_PREFILL_BATCH);
+-    const double saved_ns =
+-        rows ? static_cast<double>(stats.narrow_read_wait_ns) / rows *
+-                   static_cast<double>(remaining) *
+-                   (1.0 - wide_passes / narrow_passes)
+-             : 0.0;
+-    const double map_rate =
+-        map_ns_ ? static_cast<double>(map_bytes_) / static_cast<double>(map_ns_)
+-        : stats.map_ns ? static_cast<double>(stats.map_bytes) /
+-                             static_cast<double>(stats.map_ns)
+-                       : 0.0;
+-    const double read_rate = stats.seed_read_ns
+-                                 ? static_cast<double>(stats.seed_read_bytes) /
+-                                       static_cast<double>(stats.seed_read_ns)
+-                                 : kDefaultReadBytesPerNs;
+-    const double cost_ns =
+-        (map_rate > 0 ? static_cast<double>(bytes + evicted) / map_rate : 0.0) +
+-        static_cast<double>(evicted) / read_rate;
+-    const bool worth = stats.narrow_tokens >= kMinMeasuredRows &&
+-                       read_per_row >= kMinReadBytesPerRow &&
+-                       saved_ns > kCostMargin * cost_ns;
+-    if (!worth)
+-      server::Logger::Info(
+-          "prefill",
+-          "event=wide_prefill_skip remaining_tokens=" +
+-              std::to_string(remaining) +
+-              " measured_rows=" + std::to_string(stats.narrow_tokens) +
+-              " read_mib_per_row=" + std::to_string(read_per_row / 1048576.0) +
+-              " saved_ms=" + std::to_string(saved_ns / 1e6) +
+-              " cost_ms=" + std::to_string(cost_ns / 1e6) +
+-              " wide_bytes=" + std::to_string(bytes) +
+-              " evicted_bytes=" + std::to_string(evicted));
+-    return worth;
+-  }
+-
+   // Unmaps the wide rows and lets the expert cache grow back.
+   // Runs on request teardown, so it never throws.
+   void ReleaseLocked() noexcept {
+@@ -1440,8 +1434,17 @@
+     return vision::Expand(rendered, images, vision_->identity(), max_context);
+   }
+ 
++  // Vision is opt-in and paid for only by an image request. Keeping the
++  // 0.93 GiB tower out of the load (and out of the expert-cache budget) is
++  // worth one upload the first time a picture arrives.
++  void EnsureVisionUploaded() const {
++    if (vision_)
++      std::call_once(vision_upload_, [this] { vision_->Upload(); });
++  }
++
+   [[nodiscard]] std::optional<TextPreparedPrompt> PrepareImagePrompt(
+       const ChatRequest& request) const {
++    EnsureVisionUploaded();
+     std::size_t stable = 0;
+     auto expanded = ExpandImages(request, max_context_, &stable);
+     if (!expanded) {
+@@ -1467,6 +1470,7 @@
+   std::shared_ptr<Model> model_;
+   std::shared_ptr<WidePrefill> wide_;
+   std::shared_ptr<vision::Encoder> vision_;
++  mutable std::once_flag vision_upload_;
+   std::uint32_t max_context_;
+   bool use_dspark_;
+   std::uint32_t max_draft_tokens_;
+@@ -1478,35 +1482,6 @@
+   hip::ResidentLoraFactors lora_factors_;
+ };
+ 
+-// Hashes and uploads the sidecar at load, so the first image request pays
+-// neither.
+-void PrepareVision(vision::Encoder& encoder) {
+-  using Clock = std::chrono::steady_clock;
+-  using Milliseconds = std::chrono::duration<double, std::milli>;
+-  const auto started = Clock::now();
+-  (void)encoder.identity();
+-  const auto hashed = Clock::now();
+-  try {
+-    encoder.Upload();
+-  } catch (const std::exception& e) {
+-    throw std::runtime_error(
+-        std::string("could not upload the DeepSeek V4.1 vision sidecar: ") +
+-        e.what());
+-  }
+-  const auto uploaded = Clock::now();
+-  std::size_t heap_free = 0;
+-  std::size_t heap_total = 0;
+-  (void)hipMemGetInfo(&heap_free, &heap_total);
+-  server::Logger::Info(
+-      "loader", "event=vision_prepared resident_bytes=" +
+-                    std::to_string(encoder.ResidentBytes()) + " identity_ms=" +
+-                    std::to_string(Milliseconds(hashed - started).count()) +
+-                    " upload_ms=" +
+-                    std::to_string(Milliseconds(uploaded - hashed).count()) +
+-                    " device_heap_free_bytes=" + std::to_string(heap_free) +
+-                    " " + server::Logger::MemoryStatus());
+-}
+-
+ }  // namespace
+ 
+ namespace {
+@@ -1629,7 +1604,8 @@
+         set_error(routing_error);
+         return nullptr;
+       }
+-      PrepareVision(*vision);
++      // The BF16 tower is uploaded on the first image prompt, not here:
++      // text-only sessions keep its 0.93 GiB available to the expert cache.
+     }
+     std::size_t ram_share = 0;
+     if (model->StreamsExperts()) {
+diff -ruN a/src/models/deepseek41flash/runtime/v41_dspark.cpp b/src/models/deepseek41flash/runtime/v41_dspark.cpp
+--- a/src/models/deepseek41flash/runtime/v41_dspark.cpp	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/runtime/v41_dspark.cpp	2026-12-17 22:57:28.783625832 +0000
+@@ -46,8 +46,10 @@
+ constexpr uint64_t kStageOutConf =
+     kStageOutProposals +
+     stage_round((uint64_t)kMaxRows * sizeof(ds41_v41_proposal));
+-constexpr uint64_t kStagingBytes =
++constexpr uint64_t kStageOutMargin =
+     kStageOutConf + stage_round((uint64_t)kMaxRows * sizeof(float));
++constexpr uint64_t kStagingBytes =
++    kStageOutMargin + stage_round((uint64_t)kMaxRows * sizeof(float));
+ constexpr uint32_t kRouted = DS41_DSPARK_EXPERTS_USED;
+ constexpr uint64_t kRingFloats = (uint64_t)DS41_N_SWA * kHeadDim;
+ constexpr float kSwigluLimit = DS41_SWIGLU_CLAMP_EXP;
+@@ -103,6 +105,7 @@
+   uint32_t* draws = nullptr;
+   float* markov_v = nullptr;
+   float* confidence = nullptr;
++  float* margin = nullptr;
+   int32_t* markov_i = nullptr;
+   ds41_v41_proposal* proposals = nullptr;
+   float *main_in = nullptr, *main_raw = nullptr, *main_x = nullptr,
+@@ -261,7 +264,7 @@
+          s.alloc(&s.candidate_logits, DS41_DSPARK_CANDIDATES) &&
+          s.alloc(&s.draws, r) && s.alloc(&s.proposals, r) &&
+          s.alloc(&s.markov_v, DS41_V41_MARKOV_CANDIDATES) &&
+-         s.alloc(&s.confidence, r) &&
++         s.alloc(&s.confidence, r) && s.alloc(&s.margin, r) &&
+          s.alloc(&s.markov_i, DS41_V41_MARKOV_CANDIDATES) &&
+          s.alloc(&s.main_in, f * kFeatureDim) &&
+          s.alloc(&s.main_raw, f * kDim) && s.alloc(&s.main_x, f * kDim) &&
+@@ -365,10 +368,33 @@
+             1.0f / sqrtf((float)kHeadDim)))
+       return false;
+   }
+-  /* Grouped LoRA output: group g maps head slice g of every row. */
++  /* Grouped LoRA output: group g maps head slice g of every row.
++   *
++   * The 1214 DSpark drafter stores this projection as BF16, while the
++   * backbone's attn_output_a is Q5_K. BF16 has no grouped MMQ case (the MMQ
++   * dispatcher is quantized-weight only), so send it through the BF16 dense
++   * reader instead of ds41_mmq_grouped_vec_typed(30). The up-to-eight-row
++   * kernel reads each weight row once for all drafted rows and keeps the
++   * per-token arithmetic identical to the one-row BF16 reader.
++   */
+   const uint32_t o_rows = DS41_N_OUT_GROUP * DS41_N_LORA_O;
+-  if (n > DS41_V41_GEMV_MAX_TOKENS && st.o_a.type == DS41_TENSOR_Q4_K &&
+-      DS41_N_LORA_O % 256 == 0 && kGroupDim % 256 == 0) {
++  if (st.o_a.type == DS41_TENSOR_BF16) {
++    /* x is [token][group][kGroupDim] and out is [token][group][lora]; the
++     * drafter's o_a weight rows are [group][lora][kGroupDim]. Keep the
++     * group's slice of each token's input, not one 4096-float stride. */
++    const auto* w = static_cast<const uint16_t*>(st.o_a.p);
++    constexpr uint32_t kBatchRows = 8;
++    for (uint32_t r = 0; r < n; r += kBatchRows) {
++      const uint32_t chunk = std::min(kBatchRows, n - r);
++      if (ds41_v41_matmul_bf16_batch(
++              w, s.o + (uint64_t)r * kQDim,
++              s.oa + (uint64_t)r * o_rows, o_rows, kGroupDim, chunk,
++              DS41_N_OUT_GROUP, DS41_N_LORA_O) != 0)
++        return false;
++    }
++  } else if (n > DS41_V41_GEMV_MAX_TOKENS &&
++             st.o_a.type == DS41_TENSOR_Q4_K && DS41_N_LORA_O % 256 == 0 &&
++             kGroupDim % 256 == 0) {
+     if (ds41_v41_dense_f16((int)st.o_a.type, st.o_a.p, s.o, s.oa, DS41_N_LORA_O,
+                            n, kGroupDim, DS41_N_OUT_GROUP, 0))
+       return false;
+@@ -601,7 +627,9 @@
+            src.dst != &m->markov_w2;
+   };
+   const auto q4_w2 = [m](const ds41_dspark_source& src) {
+-    return src.dst == &m->markov_w2 && src.src->type == DS41_TENSOR_F16 &&
++    return src.dst == &m->markov_w2 &&
++           (src.src->type == DS41_TENSOR_F16 ||
++            src.src->type == DS41_TENSOR_BF16) &&
+            src.dst->k == DS41_DSPARK_MARKOV_RANK &&
+            src.dst->rows == DS41_N_VOCAB;
+   };
+@@ -661,7 +689,8 @@
+                  hipSuccess &&
+              ds41_v41_quantize_markov_q4(
+                  static_cast<const uint16_t*>(tmp_dev), qs + (uint64_t)r0 * 32,
+-                 sc_out + (uint64_t)r0 * 8, rows) == 0 &&
++                 sc_out + (uint64_t)r0 * 8, rows,
++                 t->type == DS41_TENSOR_BF16) == 0 &&
+              hipDeviceSynchronize() == hipSuccess;
+       }
+       if (tmp_dev)
+@@ -973,7 +1002,7 @@
+ 
+ bool ds41_dspark_draft(ds41_dspark_state* s, int anchor, int32_t* drafts,
+                        uint32_t count, const ds41_dspark_sampler* sampler,
+-                       float* top, float* confidence) {
++                       float* top, float* confidence, float* margin) {
+   ds41_dspark_draft_request request;
+   request.state = s;
+   request.anchor = anchor;
+@@ -982,6 +1011,7 @@
+   request.sampler = sampler;
+   request.top = top;
+   request.confidence = confidence;
++  request.margin = margin;
+   return ds41_dspark_draft_batch(&request, 1) && request.drafted;
+ }
+ 
+@@ -1136,6 +1166,9 @@
+                                          sc.logits + (uint64_t)r * DS41_N_VOCAB,
+                                          std::min(kHeadRows, head_rows - r));
+   }
++  if (ok && head_rows > 0)
++    ok = ds41_v41_logit_margin(sc.logits, DS41_N_VOCAB, head_rows,
++                               sc.margin) == 0;
+   const int format = m->markov_w1.type == DS41_TENSOR_BF16  ? DS41_V41_ROW_BF16
+                      : m->markov_w1.type == DS41_TENSOR_F16 ? DS41_V41_ROW_F16
+                                                             : DS41_V41_ROW_F32;
+@@ -1262,9 +1295,12 @@
+   auto* out_q =
+       reinterpret_cast<ds41_v41_proposal*>(sc.staging + kStageOutProposals);
+   auto* out_conf = reinterpret_cast<float*>(sc.staging + kStageOutConf);
+-  bool any_learned = false;
+-  for (const Job& j : jobs)
++  auto* out_margin = reinterpret_cast<float*>(sc.staging + kStageOutMargin);
++  bool any_learned = false, any_margin = false;
++  for (const Job& j : jobs) {
+     any_learned = any_learned || (j.req->confidence && has_confidence);
++    any_margin = any_margin || j.req->margin;
++  }
+   ok = ok &&
+        hipMemcpyAsync(out_tokens, sc.tokens, token_count * sizeof(int32_t),
+                       hipMemcpyDeviceToHost, 0) == hipSuccess &&
+@@ -1273,6 +1309,9 @@
+                        hipMemcpyDeviceToHost, 0) == hipSuccess) &&
+        (!any_learned ||
+         hipMemcpyAsync(out_conf, sc.confidence, n * sizeof(float),
++                       hipMemcpyDeviceToHost, 0) == hipSuccess) &&
++       (!any_margin ||
++        hipMemcpyAsync(out_margin, sc.margin, n * sizeof(float),
+                        hipMemcpyDeviceToHost, 0) == hipSuccess);
+   for (Job& j : jobs)
+     if (ok && j.stochastic)
+@@ -1310,6 +1349,8 @@
+       else
+         std::fill_n(r.confidence, r.count, -1.0f);
+     }
++    if (r.margin)
++      std::copy_n(out_margin + j.row0, r.count, r.margin);
+     for (uint32_t i = 0; i < r.count && valid; i++)
+       valid = r.drafts[i] >= 0;
+     r.drafted = valid;
+diff -ruN a/src/models/deepseek41flash/runtime/v41_dspark.h b/src/models/deepseek41flash/runtime/v41_dspark.h
+--- a/src/models/deepseek41flash/runtime/v41_dspark.h	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/runtime/v41_dspark.h	2026-12-17 22:57:28.783625832 +0000
+@@ -125,7 +125,8 @@
+ bool ds41_dspark_draft(ds41_dspark_state* s, int anchor, int32_t* drafts,
+                        uint32_t count,
+                        const ds41_dspark_sampler* sampler = nullptr,
+-                       float* top = nullptr, float* confidence = nullptr);
++                       float* top = nullptr, float* confidence = nullptr,
++                       float* margin = nullptr);
+ /* One session's ds41_dspark_draft in a batch; `drafted` reports whether it
+  * drafted (false where ds41_dspark_draft would return false). */
+ struct ds41_dspark_draft_request {
+@@ -134,6 +135,7 @@
+   const ds41_dspark_sampler* sampler = nullptr;
+   float* top = nullptr;
+   float* confidence = nullptr;
++  float* margin = nullptr;  // top1 - top2 logit gap per drafted row
+   int anchor = -1;
+   uint32_t count = 0;
+   bool drafted = false;
+diff -ruN a/src/models/deepseek41flash/runtime/v41_session.cpp b/src/models/deepseek41flash/runtime/v41_session.cpp
+--- a/src/models/deepseek41flash/runtime/v41_session.cpp	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/runtime/v41_session.cpp	2026-12-17 22:57:28.783625832 +0000
+@@ -12,6 +12,7 @@
+ 
+ #include <algorithm>
+ #include <chrono>
++#include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -22,6 +23,7 @@
+ #include <vector>
+ 
+ #include "ds41_v41.h"
++#include "expert_store.h"
+ #include "model.h"
+ #include "native_internal.h"
+ #include "prompt_lookup.hpp"
+@@ -586,7 +588,8 @@
+  * widths' remaining time, without the draft. *gain, when set, receives the
+  * time the chosen width saves against plain steps emitting as many tokens. */
+ uint32_t best_width(const ds41_session* s, const float* accept, uint32_t limit,
+-                    bool drafted = false, float* gain = nullptr) {
++                    bool drafted = false, float* gain = nullptr,
++                    float verify_scale = 1.0f) {
+   const auto& p = s->policy;
+   const float add_draft = drafted ? 0.0f : p.draft_ms;
+   uint32_t best_w = 0;
+@@ -595,7 +598,8 @@
+   for (uint32_t w = 1; w <= limit; w++) {
+     reach *= accept[w - 1];
+     expected += reach;
+-    const float cost = std::max(p.verify_ms[w] + add_draft, 1.0f);
++    const float cost =
++        std::max(p.verify_ms[w] * verify_scale + add_draft, 1.0f);
+     if (expected / cost > best) {
+       best = expected / cost;
+       best_w = w;
+@@ -603,9 +607,11 @@
+     }
+   }
+   if (gain)
+-    *gain = best_w ? std::max(0.0f, best_expected * p.verify_ms[0] -
+-                                        (p.verify_ms[best_w] + add_draft))
+-                   : 0.0f;
++    *gain =
++        best_w ? std::max(0.0f, best_expected * p.verify_ms[0] -
++                                    (p.verify_ms[best_w] * verify_scale +
++                                     add_draft))
++               : 0.0f;
+   return best_w;
+ }
+ 
+@@ -735,7 +741,8 @@
+    * the drafter's outputs. */
+   bool draft = false, learned = false, drafted = false;
+   float gain = 0.0f;
+-  float top[DS41_DSPARK_BLOCK] = {}, confidence[DS41_DSPARK_BLOCK] = {};
++  float top[DS41_DSPARK_BLOCK] = {}, confidence[DS41_DSPARK_BLOCK] = {},
++        margin[DS41_DSPARK_BLOCK] = {};
+   std::chrono::steady_clock::time_point t0, t1;
+   /* The verification's outcome (finish), which a TP2 drafting rank sends
+    * its peer for a sampled block. */
+@@ -874,6 +881,7 @@
+   r.sampler = c.stochastic ? c.item->sampler : nullptr;
+   r.top = c.top;
+   r.confidence = c.learned ? c.confidence : nullptr;
++  r.margin = c.learned ? c.margin : nullptr;
+   return r;
+ }
+ 
+@@ -914,7 +922,29 @@
+     if (!c.shared)
+       ema(p.draft_ms, ms(c.t0, c.t1));
+     c.drafted = true;
+-    c.tail = best_width(s, c.confidence, c.tail, true, &c.gain);
++    /* Adaptive depth combines the learned acceptance head, the draft row's
++     * top1-top2 logit margin, and the target expert cache's residency. A
++     * small margin or a cold expert cache lowers acceptance and raises the
++     * verification cost of wider drafts, so the policy truncates depth
++     * before paying for rows that are unlikely to survive verification. */
++    const float residency = ds41_expert_store_resident_fraction(
++        s->engine ? s->engine->expert_store : nullptr);
++    /* Mild, monotone adjustments: the learned confidence remains the base
++     * predictor; a small logit margin (near tie) and a cold target expert
++     * cache trim the expected acceptance, and a cold cache also raises the
++     * verification cost slightly. Coefficients stay gentle so learned cycles
++     * keep drafting when the head predicts a gain. */
++    const float res_factor = 0.90f + 0.10f * residency;
++    const float verify_scale = 1.0f + 0.15f * (1.0f - residency);
++    float accept[DS41_DSPARK_BLOCK];
++    for (uint32_t k = 0; k < c.tail && k < DS41_DSPARK_BLOCK; ++k) {
++      const float conf = std::clamp(c.confidence[k], 0.0f, 1.0f);
++      const float gap = std::max(0.0f, c.margin[k]);
++      const float margin_factor = 1.0f - std::exp(-gap);
++      accept[k] = std::clamp(
++          conf * (0.90f + 0.10f * margin_factor) * res_factor, 0.01f, 0.995f);
++    }
++    c.tail = best_width(s, accept, c.tail, true, &c.gain, verify_scale);
+   } else if (c.learned) {
+     c.tail = 0;
+   } else if (c.stochastic) {

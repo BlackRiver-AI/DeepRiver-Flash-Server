@@ -1,0 +1,28 @@
+{
+  "measured_at": "2026-12-18T01:02:00+0000",
+  "protocol": "one unique code per probe, greedy, thinking disabled",
+  "found": 2,
+  "total": 2,
+  "results": [
+    {
+      "requested_tokens": 131072,
+      "depth": 0.5,
+      "code": "QX-B78F96",
+      "answer": "QX-B78F96",
+      "found": true,
+      "prompt_tokens": 130273,
+      "ttft_s": 137.94867219799198,
+      "total_s": 141.62205728099798
+    },
+    {
+      "requested_tokens": 262144,
+      "depth": 0.5,
+      "code": "QX-CD656E",
+      "answer": "QX-CD656E",
+      "found": true,
+      "prompt_tokens": 260529,
+      "ttft_s": 297.2450224850036,
+      "total_s": 299.0652517940034
+    }
+  ]
+}

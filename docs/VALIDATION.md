@@ -12,10 +12,11 @@ Status vocabulary:
 | **passed-with-limits** | Ran and produced the expected result only within the stated scope |
 | **not validated** | Not run, or run without evidence that answers the question |
 
-Two rungs are explicitly **not validated**: 1M-token retrieval quality and
-distributional equivalence of sampled speculative decoding. They are marked in
-the table and explained in the sections below. Nothing here is extrapolated
-from an adjacent rung.
+Distributional equivalence of sampled speculative decoding remains **not
+validated**. v0.5 adds single-fact needle retrieval through 1M tokens (one depth
+at 1M; section 18), which is not general long-context quality. Statuses are
+marked in the table and explained below; nothing is extrapolated from an
+adjacent rung.
 
 ---
 
@@ -51,7 +52,7 @@ from an adjacent rung.
 | 12 | Tool calling | pass (`benchmarks/data/features.json`) |
 | 13 | 32K prefill with Engram instrumentation | pass |
 | 14 | 1M context: allocation | pass |
-| 15 | Long-context retrieval | **passed-with-limits**: single-fact retrieval at 16K, 65K, 130K and 260K (8/8); 512K and 1M untested |
+| 15 | Long-context retrieval | **passed-with-limits**: v0.5 Native single-fact retrieval 32K 3/3, 64K 3/3, 128K 1/1, 256K 1/1, 1M 1/1 (depth 0.5 at 1M); general long-context quality and other depths remain untested |
 | 16 | Shutdown cleanliness | pass |
 | 17 | Capability matrix (10 surfaces) | pass (`benchmarks/data/features.json`) |
 
@@ -393,9 +394,10 @@ accounting at 1.14 GiB; the process starts without OOM.
 
 Observed: the server starts with `--context 1048576`, `/props` reports
 1048576, and the load completes with the device at 107,494 of 114,688 MiB.
-No prompt anywhere near 1M tokens was sent.
-
-Status: **pass** for allocation, **not validated** for retrieval.
+The historical allocation check sent no prompt near 1M tokens. In v0.5 a
+1,042,076-token prompt was sent on Native and answered (section 18); the
+allocation check is **pass**, and retrieval is validated only as that single
+depth-0.5 probe.
 
 ---
 
@@ -423,8 +425,9 @@ measured 28.5 tok/s. Memory after the 256K probe: 118 GiB used, 4 GiB
 available, no swap growth.
 
 Status: **passed-with-limits**. This is single-fact retrieval at four sizes and
-three depths. It does not test multi-fact retrieval, ordering, position
-sensitivity, or the configured 1,048,576-token window, which remains untested.
+three depths. It does not test multi-fact retrieval, ordering or position
+sensitivity. v0.5 extends the record on Native to 32K/64K/128K/256K/1M
+(section 18), still single-fact; the 1M probe is one depth (0.5) only.
 
 ---
 
@@ -582,3 +585,32 @@ The capability file `config/native-capabilities.json` has `decode: true`,
 `prefill: true`, `adapter: true` after these checks. Native profiles remain
 gated by that file and never fall back to the mixed checkpoint.
 
+
+---
+
+## 18. v0.5.0 migration to Gufo 0.43.0 (2026-12-18)
+
+The v0.5 engine is upstream Gufo 0.43.0 (`b4ffa66`) plus the four-patch
+BlackRiver series (`patches/0001`–`0004`); see
+[`reports/0028-v05-gufo-043-migration.md`](../reports/0028-v05-gufo-043-migration.md)
+for the full decision record, bugs found and raw measurements.
+
+| Check | Result |
+| --- | --- |
+| Clean patch apply + `BUILD_TESTS=1 scripts/build.sh` | **pass**: 4 patches, binary `gufo version 0.43.0-deepriver (b4ffa66)` |
+| Engine unit tests | **pass**: `expert_stream_test`, expert store, shard/weights layout, native GEMV/MMQ, draft sampling, candidate mask, attention, HC pass, tokenizer, chat template, vision prompt |
+| Flash mixed feature suite | **pass**: 10/10 checks (health, ready, models, chat, stream, reasoning, tools, vision, Anthropic, cache reuse) |
+| Native + LoRA feature suite | **pass**: 10/10 checks with the AtomicChat adapter active (vision Blue, tool JSON arguments, reasoning and streaming passed) |
+| Turbo feature suite | 9/10: only `tools.call` failed (0 tool_calls; malformed output on the experimental zero-1-bit model); other surfaces passed |
+| Request-scoped / multi-adapter LoRA | **pass**: registration, scale 0/0.5/1, subsets, combined adapters, streaming, `/lora-adapters` POST/GET, request validation 400s, per-selection cache identity, concurrent selections |
+| Native long-context retrieval 32K–256K | **pass**: 32K 3/3 (depth 0.1/0.5/0.9), 64K 3/3, 128K 1/1 (130,273 tokens in 137.9 s), 256K 1/1 (260,529 tokens in 297.2 s = 876.5 tok/s) |
+| Native 1M retrieval | **pass**: 1/1 found (`QX-B9493C`) at depth 0.5; 1,042,076 prompt tokens, TTFT 1,653.9 s = 630.1 tok/s, total 1,656.3 s; process RSS 74.2 GB, host available 17.5 GB while running |
+| Disk cache restoration (Native 256K) | **pass**: cold 42.6 s; after restart 31,830/31,833 tokens restored (40,274,032 B) in 5.65 s, 3 prefilled tokens, correct answer |
+| Multi-turn long-document agent (Native 256K, 32K shared document, 4 turns) | **measured**: turn 1 31,832 prompt tokens, TTFT 56.3 s; turns 2–4 reused 31,857–31,963 live cached tokens, prefilled 23–27 new tokens, decode 0.91–1.49 tok/s, 34.4–36.9 s/turn |
+| Profile launcher / Workspace | **pass**: 8 standard profiles + Turbo preserved; `start.sh --profile` translates uncensored adapter to `--lora`, preflight budgets factors, dry-run and managed launch verified; Workspace 6.13.135 runtime unchanged (delegates to start.sh) |
+| Final profile benchmarks | **pass** (raw JSON `20261218-v05-{flash,native,turbo}.json`): Flash 32.38 code / 23.37 prose / 36.13 reasoning / 30.93 ocean / 16.4 agent / 378 cold 4K prefill (767.5 warm repeat); Native 10.74 / 5.98 / 7.58 / 5.64 / 4.14 / 258.7; Turbo 25.61 / 14.49 / 17.60 / 15.44 / 10.44 / 534.4 tok/s |
+| Publication gate | **pass**: patches/SHA256SUMS, patched-tree, no personal paths, py_compile, bash -n, JSON parse |
+
+Memory planner additions: 256 MiB EngramRowCache, 9.5 GiB worst-case 16K-row
+wide prefill scratch, ~0.22 GiB F16 LoRA factors when selected; workspace
+profile resolves the Flash expert cache to 63.01 GiB (flash-uncensored, 1M context); native-256k resolves 64.80 GiB; high-uncensored start.sh smoke resolved 67.78 GiB; maximum profile at 1M context for Flash resolves 73.76 GiB.

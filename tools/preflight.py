@@ -170,6 +170,8 @@ def main(argv=None):
     ap.add_argument("--model-root", default=None)
     ap.add_argument("--dspark", default=None)
     ap.add_argument("--mmproj", default=None)
+    ap.add_argument("--lora", action="append", default=[],
+                    help="registered text LoRA adapter path; repeatable")
     ap.add_argument("--host", default=None)
     ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--context", type=int, default=None)
@@ -204,6 +206,11 @@ def main(argv=None):
         setting("DSPARK_MODEL", "") if dspark_enabled else "")
     mmproj = args.mmproj if args.mmproj is not None else (
         setting("MMPROJ_MODEL", "") if vision_enabled else "")
+    loras = [p for p in (args.lora or []) if p]
+    if not loras:
+        raw_lora = setting("DS41_LORA", "")
+        if raw_lora and raw_lora.lower() not in ("off", "none", "0"):
+            loras = [raw_lora]
     host = args.host or setting("HOST", "127.0.0.1")
     port = args.port or int(setting("PORT", "8091"))
     context = args.context or int(setting("CONTEXT", "1048576"))
@@ -223,7 +230,7 @@ def main(argv=None):
     report: dict = {"ok": False, "config": {
         "model_root": model_root, "host": host, "port": port,
         "context": context, "sessions": sessions, "profile": profile,
-        "dspark": dspark, "mmproj": mmproj, "binary": binary,
+        "dspark": dspark, "mmproj": mmproj, "lora": loras, "binary": binary,
         "cache_ram_bytes": cache_ram_bytes,
         "cache_disk": setting("CACHE_DISK", ""),
     }, "problems": [], "warnings": [], "notes": []}
@@ -231,6 +238,10 @@ def main(argv=None):
     if not model_root or not os.path.isdir(model_root):
         report["problems"].append(f"model root not found: {model_root}")
         return finish(report, args, EXIT_MODEL)
+    for path in loras:
+        if not os.path.isfile(path) or not os.access(path, os.R_OK):
+            report["problems"].append(f"LoRA adapter not found or unreadable: {path}")
+            return finish(report, args, EXIT_MODEL)
 
     native = os.environ.get("DS41_NATIVE_BACKBONE") == "1"
     turbo_manifest = os.path.join(model_root, "turbo-manifest.json")
@@ -311,6 +322,8 @@ def main(argv=None):
         budget_args += ["--dspark", dspark]
     if mmproj:
         budget_args += ["--mmproj", mmproj]
+    for path in loras:
+        budget_args += ["--lora", path]
     if explicit_cache:
         budget_args += ["--expert-cache-bytes", str(explicit_cache)]
     budget_args += ["--cache-ram-bytes", str(cache_ram_bytes)]
@@ -402,6 +415,8 @@ def finish(report: dict, args, code: int) -> int:
     print(f"profile    : {cfg['profile']}  context {cfg['context']}  sessions {cfg['sessions']}")
     print(f"drafter    : {cfg['dspark'] or 'off'}")
     print(f"vision     : {cfg['mmproj'] or 'off'}")
+    if cfg.get("lora"):
+        print(f"lora       : {', '.join(cfg['lora'])}")
     if report.get("budget"):
         cache = report["budget"]["expert_cache"]
         print(f"expert cache: {cache['gib']:.2f} GiB "

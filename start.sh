@@ -530,6 +530,10 @@ fi
 PRE_ARGS=(--config "$CONFIG_FILE" --context "$CONTEXT" --sessions "$SESSIONS"
           --profile "$MEMORY_PROFILE" --prefill-batch "$PREFILL_BATCH")
 if [[ -n "$EXPERT_CACHE_BYTES" ]]; then PRE_ARGS+=(--expert-cache-bytes "$EXPERT_CACHE_BYTES"); fi
+if [[ -n "${DS41_LORA:-}" ]]; then
+  [[ -r "$DS41_LORA" ]] || fail "DS41_LORA is set but not readable: $DS41_LORA"
+  PRE_ARGS+=(--lora "$DS41_LORA")
+fi
 if [[ "$ALLOW_COEXIST" == 1 ]]; then PRE_ARGS+=(--allow-coexist); fi
 
 PRE_JSON="$RUN_DIR/preflight.json"
@@ -573,25 +577,14 @@ print(int(c["bytes"]), f'{c["gib"]:.2f}')
 PYEOF
 )
 
-# The adapter is allocated after the expert cache exists, so its bytes come out
-# of the cache rather than out of the system headroom. Scratch and the batch
-# index are a few hundred kilobytes; 8 MiB covers them with margin.
+# The adapter's resident F16 factors are budgeted by memory_budget.py via
+# --lora (about 0.22 GiB for the shipped rank-1 AtomicChat adapter), so the
+# preflight cache already leaves room for them beside the expert cache.
 if [[ -n "${DS41_LORA:-}" ]]; then
   if [[ ! -r "$DS41_LORA" ]]; then
     echo "start.sh: DS41_LORA is set but not readable: $DS41_LORA" >&2
     exit 2
   fi
-  ADAPTER_BYTES=$(stat -c %s "$DS41_LORA")
-  ADAPTER_RESERVE=$((ADAPTER_BYTES + 8 * 1024 * 1024))
-  if (( ADAPTER_RESERVE >= CACHE_BYTES )); then
-    echo "start.sh: adapter ($ADAPTER_RESERVE B) does not fit beside the cache ($CACHE_BYTES B)" >&2
-    exit 2
-  fi
-  CACHE_BYTES=$((CACHE_BYTES - ADAPTER_RESERVE))
-  CACHE_GIB=$(python3 -c "print(f'{$CACHE_BYTES / 1073741824:.2f}')")
-  say "  adapter           $DS41_LORA"
-  say "  adapter reserve   $((ADAPTER_RESERVE / 1048576)) MiB taken from the expert cache"
-  say "  cache after       $(python3 -c "print(f'{$CACHE_BYTES / 1073741824:.2f}')") GiB"
 fi
 
 print_config() {
@@ -617,6 +610,8 @@ print(f"  context           {cfg['context']:,} tokens x {cfg['sessions']} sessio
 print(f"  memory profile    {cfg['profile']}")
 print(f"  DSpark            {cfg['dspark'] or 'off'}")
 print(f"  vision            {cfg['mmproj'] or 'off'}")
+if cfg.get('lora'):
+    print(f"  adapter           {', '.join(cfg['lora'])}")
 print(f"  disk prompt cache {cache_disk}")
 print(f"  reasoning         think={think} effort={effort}")
 print()
@@ -691,6 +686,13 @@ if [[ -n "$THINK" ]]; then CMD+=(--think "$THINK"); fi
 if [[ -n "$REASONING_EFFORT" ]]; then CMD+=(--reasoning-effort "$REASONING_EFFORT"); fi
 if [[ ${#DSPARK_ARG[@]} -gt 0 ]]; then CMD+=("${DSPARK_ARG[@]}"); fi
 if [[ ${#MMPROJ_ARG[@]} -gt 0 ]]; then CMD+=("${MMPROJ_ARG[@]}"); fi
+if [[ -n "${DS41_LORA:-}" ]]; then
+  if [[ -n "${DS41_LORA_SCALE:-}" && "${DS41_LORA_SCALE}" != "1" && "${DS41_LORA_SCALE}" != "1.0" ]]; then
+    CMD+=(--lora-scaled "${DS41_LORA}:${DS41_LORA_SCALE}")
+  else
+    CMD+=(--lora "$DS41_LORA")
+  fi
+fi
 if [[ -n "$EXTRA_ARGS" ]]; then
   read -r -a extra <<<"$EXTRA_ARGS"
   CMD+=("${extra[@]}")

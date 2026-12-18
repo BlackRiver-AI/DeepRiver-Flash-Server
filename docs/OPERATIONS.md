@@ -60,9 +60,12 @@ context, one session, DSpark, BF16 vision, streamed experts, `maximum` profile,
 disk + RAM prompt caching, loopback only. `start.sh` prints the resolved
 allocations and the actual cache size before asking for confirmation.
 
-Measured on the reference machine: expert cache 95,907,853,231 B (89.3 GiB),
-device used 107,494 MiB of 114,688 MiB after load, host `MemAvailable`
-4,872 MiB. Full numbers in [MEMORY-BUDGET.md](MEMORY-BUDGET.md).
+Historical v0.2 measurement: expert cache 95,907,853,231 B (89.3 GiB), device
+used 107,494 MiB of 114,688 MiB after load, host `MemAvailable` 4,872 MiB.
+In v0.5 the preflight additionally reserves 256 MiB `EngramRowCache`, 9.5 GiB
+worst-case 16K wide-prefill scratch and LoRA factors (~0.22 GiB for the shipped
+adapter), so the resolved cache is computed from live memory after those terms;
+see [MEMORY-BUDGET.md](MEMORY-BUDGET.md) and `reports/0028-v05-gufo-043-migration.md`.
 
 ```sh
 ./start.sh --dry-run          # full report, nothing loaded

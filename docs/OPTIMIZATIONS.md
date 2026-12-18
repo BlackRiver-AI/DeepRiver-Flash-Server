@@ -1,17 +1,22 @@
 # Optimizations
 
-Six patches change the pinned Gufo tree. This page gives, for each, the
+Four patches change the pinned Gufo tree in v0.5 (the longer per-patch narrative
+below originated in the v0.4 series and is retained as historical detail). This page gives, for each, the
 symptom, the root cause, the change, why it is correct, what was measured, and
 which alternatives were rejected. It closes with the techniques borrowed from
 other Strix Halo work that were considered and where they landed.
 
 **Attribution.** The engine, the HIP kernels, the 40-layer decoder, the MoE and
 attention paths, the Engram kernels, the DSpark algorithm and the vision tower
-are upstream Gufo 0.42.0 (MIT, commit
-`adb90a3618869d27ec94d10908324d899527f7b2`). DeepRiver wrote patches 0001–0027
-and nothing in the kernel set beyond the two additions named below
-(`ds41_v41_matmul_bf16_batch` in 0002 and the type template plus `bf16` flag in
-0004). No upstream file was rewritten wholesale; `scripts/prepare-source.sh`
+are upstream Gufo 0.43.0 (MIT, commit
+`b4ffa663343bc76d565d554a91a4985e8fe005e7`). DeepRiver wrote patches 0001–0004
+(MXFP8 dense/indexer/logit-margin kernels in 0001, native Engram/shard layout
+and store readiness in 0002, streaming waves/lookahead/stats/imatrix and the
+16-worker burst store in 0003, DSpark BF16/adaptive depth, Engram identity,
+lazy vision and wide policy in 0004). Upstream v0.43.0 supplies request-scoped
+LoRA, the 16K partial-mapped wide prefill, burst reads and the base kernels.
+The kernel additions are `ds41_v41_matmul_bf16_batch`/logit margin plus the
+MXFP8 dense/indexer paths; no upstream file was rewritten wholesale. No upstream file was rewritten wholesale; `scripts/prepare-source.sh`
 applies the series to a clean copy.
 
 **What is not claimed.** Per-patch decode throughput is not attributed where

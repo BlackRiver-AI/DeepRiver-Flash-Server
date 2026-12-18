@@ -1,59 +1,135 @@
-diff -ruN a/src/models/deepseek41flash/extension.cmake b/src/models/deepseek41flash/extension.cmake
---- a/src/models/deepseek41flash/extension.cmake	2026-12-14 23:00:42.114427123 +0000
-+++ b/src/models/deepseek41flash/extension.cmake	2026-12-14 22:50:06.565314060 +0000
-@@ -67,6 +67,7 @@
-     runtime/expert_store.cpp
-     runtime/model_data.cpp
-     runtime/sampling.cpp
-+    runtime/shard_layout.cpp
-     runtime/tokenizer.cpp
-     runtime/v41_decode.cpp
-     runtime/v41_dspark.cpp
-@@ -175,6 +176,8 @@
-   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash)
- _deepseek41flash_test(gguf_loader "cpu;gguf"
-   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
-+_deepseek41flash_test(shard_layout "cpu;gguf"
-+  LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
- _deepseek41flash_test(tokenizer "cpu;tokenization"
-   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
- _deepseek41flash_test(checkpoint_size "cpu;cache"
-diff -ruN a/src/models/deepseek41flash/extension.json b/src/models/deepseek41flash/extension.json
---- a/src/models/deepseek41flash/extension.json	2026-12-14 23:00:42.114427123 +0000
-+++ b/src/models/deepseek41flash/extension.json	2026-12-14 23:00:54.822794314 +0000
-@@ -161,6 +161,14 @@
-       ],
-       "role": "test"
-     },
-+    "deepseek41flash_shard_layout_test": {
-+      "requires": [
-+        "testing",
-+        "hip",
-+        "linux"
-+      ],
-+      "role": "test"
-+    },
-     "deepseek41flash_tokenizer_test": {
-       "requires": [
-         "testing",
+diff -ruN a/src/models/deepseek41flash/engine.cpp b/src/models/deepseek41flash/engine.cpp
+--- a/src/models/deepseek41flash/engine.cpp	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/engine.cpp	2026-12-17 23:15:21.648513686 +0000
+@@ -37,7 +37,14 @@
+ Model::Model(ds41_engine* engine, ModelOptions options)
+     : engine_(engine),
+       options_(std::move(options)),
+-      lora_model_(std::make_unique<hip::DeviceLoraModel>()) {}
++      lora_model_(std::make_unique<hip::DeviceLoraModel>()) {
++  /* BlackRiver native-profile pass width override (DS41_PREFILL_BATCH). */
++  if (const char* pb = std::getenv("DS41_PREFILL_BATCH")) {
++    const long v = std::strtol(pb, nullptr, 10);
++    if (v >= DS41_MIN_PREFILL_BATCH && v <= DS41_MAX_PREFILL_BATCH)
++      options_.prefill_batch = static_cast<std::uint32_t>(v);
++  }
++}
+ 
+ Model::~Model() {
+   if (engine_ != nullptr) {
+diff -ruN a/src/models/deepseek41flash/runtime/expert_store.cpp b/src/models/deepseek41flash/runtime/expert_store.cpp
+--- a/src/models/deepseek41flash/runtime/expert_store.cpp	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/runtime/expert_store.cpp	2026-12-17 22:57:28.782625804 +0000
+@@ -191,6 +191,16 @@
+   if (const char* path = std::getenv("DS41_EXPERT_TRACE"); path && *path)
+     policy.trace_path = path;
+   policy.log_tag = "ds41";
++  /* Streaming tuning: bounded stage rows, so a profile can trade speculative
++   * read-ahead for cache space without changing the eviction policy. */
++  if (const char* v = std::getenv("DS41_DEMAND_STAGE_ROWS")) {
++    const long n = std::strtol(v, nullptr, 10);
++    if (n >= 8 && n <= 512) policy.demand_stage_rows = (uint32_t)n;
++  }
++  if (const char* v = std::getenv("DS41_PREFETCH_STAGE_ROWS")) {
++    const long n = std::strtol(v, nullptr, 10);
++    if (n >= 8 && n <= 512) policy.prefetch_stage_rows = (uint32_t)n;
++  }
+   owner->store = gufo::expert_stream::Store::Create(layout, policy);
+   if (!owner->store)
+     return nullptr;
+@@ -243,6 +253,24 @@
+   return true;
+ }
+ 
++bool ds41_expert_store_parts_ready(const ds41_expert_store* store,
++                                   uint32_t layer, uint32_t expert,
++                                   uint32_t mask) {
++  return store && store->store->PartsReady(layer, expert, mask);
++}
++
++bool ds41_expert_store_demand_done(const ds41_expert_store* store) {
++  return store && store->store->DemandDone();
++}
++
++bool ds41_expert_store_demand_failed(const ds41_expert_store* store) {
++  return store && store->store->DemandFailed();
++}
++
++float ds41_expert_store_resident_fraction(const ds41_expert_store* store) {
++  return store ? store->store->ResidentFraction() : 1.0f;
++}
++
+ bool ds41_expert_store_prefetch(ds41_expert_store* store, uint32_t layer,
+                                 const int32_t* experts, uint32_t count,
+                                 bool wide) {
+diff -ruN a/src/models/deepseek41flash/runtime/expert_store.h b/src/models/deepseek41flash/runtime/expert_store.h
+--- a/src/models/deepseek41flash/runtime/expert_store.h	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/runtime/expert_store.h	2026-12-17 21:19:57.453979103 +0000
+@@ -63,6 +63,17 @@
+     bool (*overlap)(void*, const ds41_expert_overlap*) = nullptr,
+     void* overlap_context = nullptr, hipEvent_t routes_ready = nullptr);
+ 
++/* Sub-expert streaming, valid inside a prepare overlap callback: true when
++ * the active demand phase has completed the pieces in `mask` (bit p = layout
++ * piece p: gate, up, down) for `expert` of `layer`. */
++bool ds41_expert_store_parts_ready(const ds41_expert_store* store,
++                                   uint32_t layer, uint32_t expert,
++                                   uint32_t mask);
++bool ds41_expert_store_demand_done(const ds41_expert_store* store);
++bool ds41_expert_store_demand_failed(const ds41_expert_store* store);
++/* Fraction of all layer-expert pairs currently resident in the cache. */
++float ds41_expert_store_resident_fraction(const ds41_expert_store* store);
++
+ /* Queue a background read of the given uncached experts of `layer` into the
+  * stage set the layer's next prepare consumes, without displacing anything.
+  * The reads run only while no demand phase does; the next prepare for the
 diff -ruN a/src/models/deepseek41flash/runtime/model_data.cpp b/src/models/deepseek41flash/runtime/model_data.cpp
---- a/src/models/deepseek41flash/runtime/model_data.cpp	2026-12-14 23:00:42.115427152 +0000
-+++ b/src/models/deepseek41flash/runtime/model_data.cpp	2026-12-14 22:50:06.565314060 +0000
-@@ -32,6 +32,7 @@
+--- a/src/models/deepseek41flash/runtime/model_data.cpp	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/runtime/model_data.cpp	2026-12-17 23:15:21.648994011 +0000
+@@ -33,6 +33,7 @@
  #include "model.h"
  #include "model_data_internal.h"
  #include "native_internal.h"
 +#include "shard_layout.h"
+ #include "tp.h"
  #include "v41_dspark.h"
  #include <gufo/ext/host.hpp>
- #include <gufo/ext/mapped_prefetch.hpp>
-@@ -1701,11 +1702,14 @@
-  */
+@@ -811,6 +812,10 @@
+  * the BF16 router kernels at half the bytes. Leaves router_bf16 NULL (the
+  * F32 path) for BF16 routers or any value BF16 cannot hold. */
+ static bool narrow_f32_routers(ds41_weights* w, const ds41_model* m) {
++  /* DS41_F32_ROUTERS=1 keeps the checkpoint's F32 routers and runs the F32
++   * router path: native precision at a small decode cost. */
++  const char* keep_f32 = getenv("DS41_F32_ROUTERS");
++  if (keep_f32 && atoi(keep_f32) == 1) return true;
+   for (uint32_t il = 0; il < DS41_N_LAYER; il++)
+     if (w->layer[il].ffn_gate_inp->type != DS41_TENSOR_F32) return true;
+   const uint64_t elements = router_elements(w);
+@@ -1058,7 +1063,7 @@
+ static bool tensor_is_dense_type(uint32_t type) {
+   return type == DS41_TENSOR_Q8_0 || type == DS41_TENSOR_Q5_K ||
+          type == DS41_TENSOR_Q6_K || type == DS41_TENSOR_BF16 ||
+-         type == DS41_TENSOR_F16;
++         type == DS41_TENSOR_F16 || type == DS41_TENSOR_MXFP8;
+ }
+ 
+ uint64_t ds41_routed_expert_row_bytes(const ds41_tensor* t) {
+@@ -1214,6 +1219,8 @@
+                     DS41_N_INDEXER_HEAD_DIM);
+     }
+     if (ds41_layer_is_index_source(il)) {
++      /* Native lossless builds keep the indexer query projection in MXFP8;
++       * mixed builds use BF16 or another accepted dense type. */
+       tensor_expect_dense(l->indexer_attn_q_b, 2, DS41_N_LORA_Q, index_q_dim);
+       tensor_expect_dense(l->indexer_proj, 2, DS41_N_EMBD, DS41_N_INDEXER_HEAD);
+     }
+@@ -1776,14 +1783,17 @@
  
  static void engram_open(ds41_engram_tables* e, const ds41_weights* w,
--                        const ds41_model* backbone, const std::string& path) {
-+                        const ds41_model* backbone, const std::string& path,
-+                        uint32_t shard_no, uint32_t shard_count) {
+                         const ds41_model* backbone, const std::string& path,
+-                        uint32_t engram_index) {
++                        uint32_t shard_no, uint32_t shard_count,
++                        bool external) {
    model_open(&e->file, {path});
    const ds41_model* m = &e->file;
    /* The Engram file has no architecture of its own; it belongs to the build
@@ -62,9 +138,14 @@ diff -ruN a/src/models/deepseek41flash/runtime/model_data.cpp b/src/models/deeps
 +   * shard position was already checked by deepriver::DiscoverLayout from the
 +   * tensor names; here only the table itself is verified. */
    if (m->n_tensors != 1 ||
-       required_u32(m, "split.tensors.count") !=
-           required_u32(backbone, "split.tensors.count")) {
-@@ -1716,19 +1720,17 @@
+-      required_u32(m, "split.tensors.count") !=
+-          required_u32(backbone, "split.tensors.count")) {
++      (!external && required_u32(m, "split.tensors.count") !=
++                        required_u32(backbone, "split.tensors.count"))) {
+     fprintf(stderr, "ds41: %s is not the Engram shard of this build\n",
+             path.c_str());
+     throw std::runtime_error("incompatible or invalid DeepSeek V4.1 artifact");
+@@ -1791,19 +1801,18 @@
    int64_t rows = 0;
    for (int64_t n : w->engram_head_vocab)
      rows += n;
@@ -73,48 +154,148 @@ diff -ruN a/src/models/deepseek41flash/runtime/model_data.cpp b/src/models/deeps
 +  /* A table may be linked in from a build with a different split count; the
 +   * layout is discovered from tensor content, so the label is informational. */
    uint32_t engram_no = 0, engram_count = 0;
--  const uint32_t backbone_count = backbone->n_shards + 1;
-   if (model_get_u32(m, "split.no", &engram_no) &&
+-  const uint32_t build_count = backbone->n_shards + 1;
+-  if (model_get_u32(m, "split.no", &engram_no) &&
++  if (!external && model_get_u32(m, "split.no", &engram_no) &&
        model_get_u32(m, "split.count", &engram_count) &&
--      (engram_count != backbone_count || engram_no + 1 != backbone_count))
-+      engram_no + 1 != shard_no + 1)
+-      (engram_count != build_count || engram_no != engram_index))
++      (engram_count != shard_count || engram_no != shard_no))
      gufo::server::Logger::LogFormatted(
          gufo::server::LogLevel::kWarn, "ds41",
 -        "Engram %s is labelled shard %u of %u but serves as shard %u of %u of "
 -        "this build (a table shared with another build)",
--        path.c_str(), engram_no + 1, engram_count, backbone_count,
--        backbone_count);
-+        "Engram table %s is labelled shard %u but was discovered as shard %u "
-+        "of %u (a table shared with another build)",
-+        path.c_str(), engram_no + 1, shard_no + 1, shard_count);
+-        path.c_str(), engram_no + 1, engram_count, engram_index + 1,
+-        build_count);
++        "Engram table %s is labelled shard %u of %u but was discovered as "
++        "shard %u of %u (a table shared with another build)",
++        path.c_str(), engram_no + 1, engram_count, shard_no + 1,
++        shard_count);
    ds41_tensor* t = required_tensor(m, "per_layer_token_embd.weight");
    tensor_expect_dims(t, 2, DS41_ENGRAM_HEAD_DIM, (uint64_t)rows, 0);
    if (t->type != DS41_TENSOR_IQ4_NL && t->type != DS41_TENSOR_Q5_K &&
-@@ -1864,29 +1866,39 @@
+@@ -1823,32 +1832,6 @@
+ #endif
+ }
+ 
+-/* The index of a split build's Engram file: the shard holding one tensor
+- * (the table), found from the GGUF headers because builds place it
+- * differently: last in UD-IQ2_XXS, before a last shard of dense tensors in
+- * UD-Q4_K_XL. A linked table keeps its own split header, so the files, not
+- * their labels, decide. Without such a shard, the last; engram_open then
+- * reports what it found. */
+-static size_t engram_shard_index(const std::vector<std::string>& paths) {
+-  size_t index = paths.size() - 1;
+-  for (size_t i = 1; i < paths.size(); ++i) {
+-    uint8_t head[16];  // magic, version, tensor count (little-endian)
+-    const gufo::platform::PlatformFile f =
+-        gufo::platform::OpenReadFile(paths[i]);
+-    const bool read = gufo::platform::FileValid(f) &&
+-                      gufo::platform::ReadFileAt(f, head, sizeof(head), 0) ==
+-                          sizeof(head);
+-    if (gufo::platform::FileValid(f))
+-      gufo::platform::CloseFile(f);
+-    uint64_t n_tensors = 0;
+-    if (read)
+-      memcpy(&n_tensors, head + 8, sizeof(n_tensors));
+-    if (read && n_tensors == 1)
+-      index = i;
+-  }
+-  return index;
+-}
+-
+ /* Builds published before the llama.cpp layout name the Engram file in
+  * their metadata and use the old key names. */
+ static void require_current_layout(const ds41_model* m, const char* path) {
+@@ -1890,7 +1873,8 @@
+     const bool widen = source.src->type == DS41_TENSOR_F16 && source.dst != &dspark->markov_w1 &&
+                        source.dst != &dspark->markov_w2;
+     const bool q4_w2 = source.dst == &dspark->markov_w2 &&
+-                       source.src->type == DS41_TENSOR_F16 &&
++                       (source.src->type == DS41_TENSOR_F16 ||
++                        source.src->type == DS41_TENSOR_BF16) &&
+                        source.dst->k == DS41_DSPARK_MARKOV_RANK &&
+                        source.dst->rows == DS41_N_VOCAB;
+     const uint64_t bytes =
+@@ -2010,16 +1994,78 @@
      e->weights =
          static_cast<ds41_weights*>(ds41_xcalloc(1, sizeof(ds41_weights)));
  
--    /* The last shard of a build is the Engram file all builds share. */
+-    /* One shard of a build is the Engram file all builds share. */
 +    /* Discover the layout from the files: the Engram table is a table-only
 +     * shard that is not necessarily the last one (AtomicChat's 1214 build
 +     * keeps it in shard 3 of 7). Never assume a position: the 103 GiB table
 +     * must stay out of the resident backbone. */
      std::vector<std::string> shards = model_shard_paths(opt->model_path);
--    const std::string engram_path = shards.back();
+-    const size_t engram_index = engram_shard_index(shards);
+-    const std::string engram_path = shards[engram_index];
 -    if (shards.size() > 1)
--      shards.pop_back();
+-      shards.erase(shards.begin() + (std::ptrdiff_t)engram_index);
 -    model_open(e->model, shards);
++    const char* external_engram = std::getenv("DS41_ENGRAM_PATH");
 +    deepriver::LayoutPlan layout;
 +    std::string layout_error;
-+    if (!deepriver::DiscoverLayout(shards, &layout, &layout_error))
++    if (!deepriver::DiscoverLayout(
++            shards, external_engram ? external_engram : std::string(), &layout,
++            &layout_error))
 +      ds41_die(layout_error.c_str());
-+    gufo::server::Logger::LogFormatted(
-+        gufo::server::LogLevel::kInfo, "ds41",
-+        "GGUF layout: %u shards, Engram table in shard %u of %u%s, "
-+        "%u backbone shard(s)",
-+        layout.shard_count, layout.engram_index + 1, layout.shard_count,
-+        layout.engram_is_last ? " (last)" : "",
-+        (uint32_t)layout.backbone.size());
++    /* An external Engram table: the same tensor the build ships, at a
++     * different row type, normally a losslessly-wider or narrower quantisation
++     * published beside the checkpoint. The backbone's own table stays on disk
++     * and untouched; nothing is copied, converted or rebuilt, and the choice is
++     * per process, so both tables remain available independently. Only the
++     * header is read here: engram_open() re-validates the tensor, its geometry
++     * against the hash bucket counts, and its row type. */
++    const bool external_only = layout.engram_index >= layout.shard_count;
++    if (const char* external = std::getenv("DS41_ENGRAM_PATH");
++        external && *external) {
++      deepriver::ShardHeader table;
++      std::string header_error;
++      if (!deepriver::ScanShard(external, &table, &header_error))
++        ds41_die(("DS41_ENGRAM_PATH: " + header_error).c_str());
++      if (table.n_tensors != 1 || !table.has_engram_table)
++        ds41_die("DS41_ENGRAM_PATH: file does not hold exactly the Engram "
++                 "table tensor");
++      if (table.engram_dims.size() != 2)
++        ds41_die("DS41_ENGRAM_PATH: table is not 2-D");
++      if (!deepriver::EngramTypeSupported(table.engram_type))
++        ds41_die("DS41_ENGRAM_PATH: unsupported Engram row type");
++      if (!external_only) {
++        deepriver::ShardHeader shipped;
++        if (!deepriver::ScanShard(layout.engram, &shipped, &header_error))
++          ds41_die(("DS41_ENGRAM_PATH: " + header_error).c_str());
++        if (table.engram_dims != shipped.engram_dims)
++          ds41_die("DS41_ENGRAM_PATH: table geometry differs from the "
++                   "checkpoint's Engram table");
++        gufo::server::Logger::LogFormatted(
++            gufo::server::LogLevel::kInfo, "ds41",
++            "Engram table overridden: %s (type %u, %.2f GiB) replaces shard %u "
++            "of %u",
++            external, table.engram_type,
++            (double)table.file_size / 1073741824.0, layout.engram_index + 1,
++            layout.shard_count);
++      } else {
++        gufo::server::Logger::LogFormatted(
++            gufo::server::LogLevel::kInfo, "ds41",
++            "Engram table external: %s (type %u, %.2f GiB); the backbone has "
++            "no Engram shard",
++            external, table.engram_type,
++            (double)table.file_size / 1073741824.0);
++      }
++      layout.engram = external;
++    }
++    if (external_only)
++      gufo::server::Logger::LogFormatted(
++          gufo::server::LogLevel::kInfo, "ds41",
++          "GGUF layout: %u backbone shard(s), external Engram table",
++          (uint32_t)layout.backbone.size());
++    else
++      gufo::server::Logger::LogFormatted(
++          gufo::server::LogLevel::kInfo, "ds41",
++          "GGUF layout: %u shards, Engram table in shard %u of %u%s, "
++          "%u backbone shard(s)",
++          layout.shard_count, layout.engram_index + 1, layout.shard_count,
++          layout.engram_is_last ? " (last)" : "",
++          (uint32_t)layout.backbone.size());
 +    model_open(e->model, layout.backbone);
      require_current_layout(e->model, opt->model_path);
 -    if (shards.size() == 1 && engram_path == shards[0])
@@ -122,12 +303,14 @@ diff -ruN a/src/models/deepseek41flash/runtime/model_data.cpp b/src/models/deeps
      e->vocab = ds41_vocab_create(e->model);
      config_validate_model(e->model);
      weights_bind(e->weights, e->model);
+@@ -2038,15 +2084,15 @@
      {
        e->engram = static_cast<ds41_engram_tables*>(
            ds41_xcalloc(1, sizeof(ds41_engram_tables)));
--      engram_open(e->engram, e->weights, e->model, engram_path);
+-      engram_open(e->engram, e->weights, e->model, engram_path,
+-                  (uint32_t)engram_index);
 +      engram_open(e->engram, e->weights, e->model, layout.engram,
-+                  layout.engram_index, layout.shard_count);
++                  layout.engram_index, layout.shard_count, external_only);
        gufo::server::Logger::LogFormatted(
            gufo::server::LogLevel::kInfo, "ds41",
            "%s: %u backbone shard(s), %.2f GiB device-eligible weights; Engram %s "
@@ -141,24 +324,37 @@ diff -ruN a/src/models/deepseek41flash/runtime/model_data.cpp b/src/models/deeps
            e->engram->row_bytes);
      }
 diff -ruN a/src/models/deepseek41flash/runtime/model_data_internal.h b/src/models/deepseek41flash/runtime/model_data_internal.h
---- a/src/models/deepseek41flash/runtime/model_data_internal.h	2026-12-14 23:00:42.115427152 +0000
-+++ b/src/models/deepseek41flash/runtime/model_data_internal.h	2026-12-14 22:50:06.565363332 +0000
-@@ -192,8 +192,9 @@
+--- a/src/models/deepseek41flash/runtime/model_data_internal.h	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/runtime/model_data_internal.h	2026-12-17 23:15:21.648550525 +0000
+@@ -198,8 +198,10 @@
    int64_t engram_multipliers[DS41_N_ENGRAM_LAYER * DS41_ENGRAM_MAX_NGRAM];
  };
  
--/* The Engram GGUF, the last shard of a build: one table of every Engram
+-/* The Engram GGUF, one shard of a build: one table of every Engram
 - * layer's rows, kept on disk and read row by row. */
-+/* The Engram GGUF: one table-only shard of a build (its position is
-+ * discovered from the tensor names, not assumed: AtomicChat's 1214 build puts
-+ * it in shard 3 of 7), kept on disk and read row by row. */
++/* The Engram GGUF: one table-only shard of a split build, or an external table
++ * paired with a table-less backbone. Its location is discovered from tensor
++ * names, never assumed (AtomicChat's 1214 build keeps it in shard 3 of 7).
++ * Rows are read on demand and cached in EngramRowCache. */
+ class EngramRowCache;
  struct ds41_engram_tables {
    ds41_model file;
-   const ds41_tensor* table;
+diff -ruN a/src/models/deepseek41flash/runtime/model.h b/src/models/deepseek41flash/runtime/model.h
+--- a/src/models/deepseek41flash/runtime/model.h	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/runtime/model.h	2026-12-17 22:57:28.782625804 +0000
+@@ -67,7 +67,7 @@
+   std::shared_ptr<gufo::distributed::TpCommunicator> tp;
+ };
+ 
+-inline constexpr uint32_t DS41_MIN_PREFILL_BATCH = 16;
++inline constexpr uint32_t DS41_MIN_PREFILL_BATCH = 8;
+ inline constexpr uint32_t DS41_DEFAULT_PREFILL_BATCH = 2048;
+ inline constexpr uint32_t DS41_MAX_PREFILL_BATCH = 4096;
+ /* Rows of a streamed engine's wide prefill passes (ds41_decoder_map_wide).
 diff -ruN a/src/models/deepseek41flash/runtime/shard_layout.cpp b/src/models/deepseek41flash/runtime/shard_layout.cpp
 --- a/src/models/deepseek41flash/runtime/shard_layout.cpp	1970-01-01 00:00:00.000000000 +0000
-+++ b/src/models/deepseek41flash/runtime/shard_layout.cpp	2026-12-14 22:50:06.565374614 +0000
-@@ -0,0 +1,461 @@
++++ b/src/models/deepseek41flash/runtime/shard_layout.cpp	2026-12-17 21:19:57.429548235 +0000
+@@ -0,0 +1,476 @@
 +/* DeepRiver: content-based GGUF shard layout discovery. See shard_layout.h. */
 +
 +#include "shard_layout.h"
@@ -506,6 +702,13 @@ diff -ruN a/src/models/deepseek41flash/runtime/shard_layout.cpp b/src/models/dee
 +
 +bool DiscoverLayout(const std::vector<std::string>& shards, LayoutPlan* out,
 +                    std::string* error) {
++  return DiscoverLayout(shards, std::string(), out, error);
++}
++
++bool DiscoverLayout(const std::vector<std::string>& shards,
++                    const std::string& external_engram, LayoutPlan* out,
++                    std::string* error) {
++  const bool external_only = !external_engram.empty();
 +  const auto fail = [error](const std::string& message) {
 +    if (error) *error = message;
 +    return false;
@@ -558,27 +761,29 @@ diff -ruN a/src/models/deepseek41flash/runtime/shard_layout.cpp b/src/models/dee
 +    }
 +  }
 +
-+  if (engram_index < 0)
++  if (engram_index < 0 && !external_only)
 +    return fail("no shard holds the Engram table tensor " +
 +                std::string(kEngramTableTensor) +
 +                "; this is not a complete DeepSeek V4.1 Flash split build");
 +
-+  const ShardHeader& engram = headers[static_cast<size_t>(engram_index)];
-+  if (engram.n_tensors != 1)
-+    return fail("Engram shard " + engram.path + " holds " +
-+                std::to_string(engram.n_tensors) +
-+                " tensors; a table-only shard is required");
-+  if (engram.engram_dims.size() != 2 || engram.engram_dims[0] == 0 ||
-+      engram.engram_dims[1] == 0)
-+    return fail("Engram table " + engram.path +
-+                " is not a 2-D table of non-zero rows");
-+  if (!EngramTypeSupported(engram.engram_type))
-+    return fail("Engram table " + engram.path + " uses unsupported GGUF type " +
-+                std::to_string(engram.engram_type));
-+
-+  if (count == 1)
-+    return fail("the only shard holds the Engram table; a backbone shard is "
-+                "required");
++  if (engram_index >= 0) {
++    const ShardHeader& engram = headers[static_cast<size_t>(engram_index)];
++    if (engram.n_tensors != 1)
++      return fail("Engram shard " + engram.path + " holds " +
++                  std::to_string(engram.n_tensors) +
++                  " tensors; a table-only shard is required");
++    if (engram.engram_dims.size() != 2 || engram.engram_dims[0] == 0 ||
++        engram.engram_dims[1] == 0)
++      return fail("Engram table " + engram.path +
++                  " is not a 2-D table of non-zero rows");
++    if (!EngramTypeSupported(engram.engram_type))
++      return fail("Engram table " + engram.path +
++                  " uses unsupported GGUF type " +
++                  std::to_string(engram.engram_type));
++    if (count == 1)
++      return fail("the only shard holds the Engram table; a backbone shard is "
++                  "required");
++  }
 +
 +  /* Split bookkeeping must agree across every shard that carries it. */
 +  bool have_split = false;
@@ -605,10 +810,16 @@ diff -ruN a/src/models/deepseek41flash/runtime/shard_layout.cpp b/src/models/dee
 +
 +  LayoutPlan plan;
 +  plan.shard_count = count;
-+  plan.engram = engram.path;
-+  plan.engram_index = static_cast<uint32_t>(engram_index);
-+  plan.engram_is_last = plan.engram_index + 1 == count;
-+  plan.backbone.reserve(count - 1);
++  if (engram_index >= 0) {
++    plan.engram = headers[static_cast<size_t>(engram_index)].path;
++    plan.engram_index = static_cast<uint32_t>(engram_index);
++    plan.engram_is_last = plan.engram_index + 1 == count;
++  } else {
++    plan.engram = external_engram;
++    plan.engram_index = count;  // sentinel: not a split shard
++    plan.engram_is_last = false;
++  }
++  plan.backbone.reserve(count);
 +  for (uint32_t i = 0; i < count; ++i)
 +    if (static_cast<int>(i) != engram_index) plan.backbone.push_back(headers[i].path);
 +
@@ -622,8 +833,8 @@ diff -ruN a/src/models/deepseek41flash/runtime/shard_layout.cpp b/src/models/dee
 +}  // namespace deepriver
 diff -ruN a/src/models/deepseek41flash/runtime/shard_layout.h b/src/models/deepseek41flash/runtime/shard_layout.h
 --- a/src/models/deepseek41flash/runtime/shard_layout.h	1970-01-01 00:00:00.000000000 +0000
-+++ b/src/models/deepseek41flash/runtime/shard_layout.h	2026-12-14 22:50:06.565385023 +0000
-@@ -0,0 +1,81 @@
++++ b/src/models/deepseek41flash/runtime/shard_layout.h	2026-12-17 21:19:57.429605803 +0000
+@@ -0,0 +1,89 @@
 +/* DeepRiver: content-based GGUF shard layout discovery.
 + *
 + * Upstream Gufo (and franzmoca's extension before it) assumed the Engram table
@@ -699,6 +910,14 @@ diff -ruN a/src/models/deepseek41flash/runtime/shard_layout.h b/src/models/deeps
 +bool DiscoverLayout(const std::vector<std::string>& shards, LayoutPlan* out,
 +                    std::string* error);
 +
++/* Same, for a backbone that ships no Engram shard and pairs with an external
++ * table (the lossless native conversion). The external file is not part of the
++ * split; its own header is validated by the caller. An empty
++ * `external_engram` is exactly the call above. */
++bool DiscoverLayout(const std::vector<std::string>& shards,
++                    const std::string& external_engram, LayoutPlan* out,
++                    std::string* error);
++
 +/* True for GGUF tensor types a DeepSeek V4.1 Engram table may use. */
 +bool EngramTypeSupported(uint32_t type);
 +
@@ -707,8 +926,8 @@ diff -ruN a/src/models/deepseek41flash/runtime/shard_layout.h b/src/models/deeps
 +#endif  // DEEPRIVER_RUNTIME_SHARD_LAYOUT_H_
 diff -ruN a/src/models/deepseek41flash/tests/shard_layout_test.cpp b/src/models/deepseek41flash/tests/shard_layout_test.cpp
 --- a/src/models/deepseek41flash/tests/shard_layout_test.cpp	1970-01-01 00:00:00.000000000 +0000
-+++ b/src/models/deepseek41flash/tests/shard_layout_test.cpp	2026-12-14 22:50:06.565385023 +0000
-@@ -0,0 +1,326 @@
++++ b/src/models/deepseek41flash/tests/shard_layout_test.cpp	2026-12-17 21:19:57.429644727 +0000
+@@ -0,0 +1,358 @@
 +// DeepRiver GGUF shard-layout discovery: regression tests for the Engram
 +// table position. Builds tiny synthetic GGUFs and checks that discovery finds
 +// the table by tensor name, for both upstream (table last) and AtomicChat
@@ -1004,6 +1223,20 @@ diff -ruN a/src/models/deepseek41flash/tests/shard_layout_test.cpp b/src/models/
 +  Remove(paths);
 +}
 +
++// Native lossless split: no table shard; the table is external.
++void ExternalEngram() {
++  std::vector<ShardSpec> specs = {Backbone(0, 2, 2), Backbone(1, 2, 2)};
++  const std::vector<std::string> paths = WriteSplit(specs);
++  deepriver::LayoutPlan plan;
++  std::string error;
++  Expect(deepriver::DiscoverLayout(paths, "/models/engram.gguf", &plan, &error),
++         "a backbone without a table shard accepts an external table");
++  Expect(plan.backbone.size() == 2, "external table keeps every backbone shard");
++  Expect(plan.engram == "/models/engram.gguf", "external table path");
++  Expect(plan.engram_index == plan.shard_count, "external table is not a shard");
++  Remove(paths);
++}
++
 +void NotGguf() {
 +  std::vector<std::uint8_t> bytes = {'N', 'O', 'P', 'E'};
 +  const std::string path = WriteTemp(bytes);
@@ -1016,8 +1249,25 @@ diff -ruN a/src/models/deepseek41flash/tests/shard_layout_test.cpp b/src/models/
 +
 +}  // namespace
 +
++// An external MXFP8 Engram table (GGUF type 43) is a supported row type: the
++// selection path in ds41_engine_open replaces the discovered shard with such a
++// file, and discovery must accept it rather than reject it as unknown.
++void EngramMxfp8() {
++  std::vector<ShardSpec> specs = {Backbone(0, 3, 3), Backbone(1, 3, 3),
++                                  Engram(2, 3, 3, 768022850, 43)};
++  const std::vector<std::string> paths = WriteSplit(specs);
++  deepriver::LayoutPlan plan;
++  std::string error;
++  Expect(deepriver::DiscoverLayout(paths, &plan, &error),
++         "an MXFP8 Engram shard loads");
++  Expect(plan.engram_index == 2, "MXFP8 Engram index");
++  Expect(plan.backbone.size() == 2, "MXFP8 Engram backbone count");
++  Remove(paths);
++}
++
 +int main() {
 +  EngramLast();
++  EngramMxfp8();
 +  EngramThird();
 +  MissingEngram();
 +  AmbiguousEngram();
@@ -1027,6 +1277,7 @@ diff -ruN a/src/models/deepseek41flash/tests/shard_layout_test.cpp b/src/models/
 +  TensorCountMismatch();
 +  BadEngramType();
 +  OnlyEngram();
++  ExternalEngram();
 +  NotGguf();
 +  if (failures != 0) {
 +    std::fprintf(stderr, "%d shard-layout test(s) failed\n", failures);

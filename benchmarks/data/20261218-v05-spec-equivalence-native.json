@@ -1,0 +1,62 @@
+{
+  "measured_at": "2026-12-18T02:05:00+0000",
+  "protocol": "Native + external MXFP8 Engram + compact DSpark disabled/enabled; request-scoped LoRA selection [{id:0,scale:0.5}]; greedy, thinking disabled, max_tokens 64, 4 fixed prompts",
+  "model": "DeepRiver-V4.1-Flash-Native",
+  "lora": [
+    {
+      "id": 0,
+      "scale": 0.5
+    }
+  ],
+  "equal": true,
+  "results": [
+    {
+      "name": "code",
+      "equal": true,
+      "dspark_sha256": "9d77a6c03bc792399b37dea17e66d8608da54cad9fb752e4b4917b463c41f93e",
+      "serial_sha256": "9d77a6c03bc792399b37dea17e66d8608da54cad9fb752e4b4917b463c41f93e",
+      "dspark_draft_tokens": 45,
+      "dspark_accepted": 42,
+      "completion_tokens": [
+        64,
+        64
+      ]
+    },
+    {
+      "name": "reasoning",
+      "equal": true,
+      "dspark_sha256": "2834ac3e16d198b62b9275b51bba0c937a83d5eb630e9eaca265a302d8eb8559",
+      "serial_sha256": "2834ac3e16d198b62b9275b51bba0c937a83d5eb630e9eaca265a302d8eb8559",
+      "dspark_draft_tokens": 75,
+      "dspark_accepted": 43,
+      "completion_tokens": [
+        64,
+        64
+      ]
+    },
+    {
+      "name": "prose",
+      "equal": true,
+      "dspark_sha256": "a600f889d9281a183cfc9685166a294469f273947439f1168f31e6dcf7b93ded",
+      "serial_sha256": "a600f889d9281a183cfc9685166a294469f273947439f1168f31e6dcf7b93ded",
+      "dspark_draft_tokens": 57,
+      "dspark_accepted": 36,
+      "completion_tokens": [
+        64,
+        64
+      ]
+    },
+    {
+      "name": "ocean",
+      "equal": true,
+      "dspark_sha256": "8b5cae5fd09a61416d1c05bc4a69deacc0dc2255037056397eaf9fbe08345922",
+      "serial_sha256": "8b5cae5fd09a61416d1c05bc4a69deacc0dc2255037056397eaf9fbe08345922",
+      "dspark_draft_tokens": 54,
+      "dspark_accepted": 41,
+      "completion_tokens": [
+        64,
+        64
+      ]
+    }
+  ]
+}

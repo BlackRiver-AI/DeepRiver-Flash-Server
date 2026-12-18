@@ -1,0 +1,38 @@
+{
+  "measured_at": "2026-12-18T00:50:41+0000",
+  "protocol": "one unique code per probe, greedy, thinking disabled",
+  "found": 3,
+  "total": 3,
+  "results": [
+    {
+      "requested_tokens": 32768,
+      "depth": 0.1,
+      "code": "QX-CBDCA9",
+      "answer": "QX-CBDCA9",
+      "found": true,
+      "prompt_tokens": 32581,
+      "ttft_s": 72.3373935459822,
+      "total_s": 74.86616869998397
+    },
+    {
+      "requested_tokens": 32768,
+      "depth": 0.5,
+      "code": "QX-C78791",
+      "answer": "QX-C78791",
+      "found": true,
+      "prompt_tokens": 32575,
+      "ttft_s": 43.18683106001117,
+      "total_s": 44.944828744017286
+    },
+    {
+      "requested_tokens": 32768,
+      "depth": 0.9,
+      "code": "QX-B73D1A",
+      "answer": "QX-B73D1A",
+      "found": true,
+      "prompt_tokens": 32584,
+      "ttft_s": 39.419173091009725,
+      "total_s": 42.865030836022925
+    }
+  ]
+}

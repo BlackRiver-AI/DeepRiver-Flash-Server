@@ -1,0 +1,57 @@
+{
+  "measured_at": "2026-12-18T00:45:38+0000",
+  "base_url": "http://127.0.0.1:8091",
+  "model": "blackriver-deepriver-flash-1214",
+  "results": [
+    {
+      "check": "health",
+      "status": "PASS",
+      "detail": "HTTP 200 {'status': 'ok'}"
+    },
+    {
+      "check": "ready",
+      "status": "PASS",
+      "detail": "HTTP 200 {'status': 'ready', 'model': 'blackriver-deepriver-flash-1214'}"
+    },
+    {
+      "check": "models",
+      "status": "PASS",
+      "detail": "ids=['blackriver-deepriver-flash-1214']"
+    },
+    {
+      "check": "chat.completion",
+      "status": "PASS",
+      "detail": "text='arien potentially misleading or false in' usage=16"
+    },
+    {
+      "check": "chat.stream",
+      "status": "PASS",
+      "detail": "events=26 ttft=2.762s usage=24"
+    },
+    {
+      "check": "reasoning.native",
+      "status": "PASS",
+      "detail": "reasoning_chars=214 answer='{{\\\\*{391}}}'"
+    },
+    {
+      "check": "tools.call",
+      "status": "FAIL",
+      "detail": "calls=0 []"
+    },
+    {
+      "check": "vision",
+      "status": "PASS",
+      "detail": "answer='draftsman blue'"
+    },
+    {
+      "check": "messages.anthropic",
+      "status": "PASS",
+      "detail": "text='WAIT speaking. OK.\u900f\u4f20\u3002'"
+    },
+    {
+      "check": "cache.reuse",
+      "status": "PASS",
+      "detail": "cold_cached=0 warm_cached=4537 of 4537"
+    }
+  ]
+}

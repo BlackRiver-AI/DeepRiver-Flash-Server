@@ -1,0 +1,63 @@
+{
+  "measured_at": "2026-12-18T01:05:18+0000",
+  "protocol": "4-turn agent-like conversation over a 32K-token shared document (Native 256K profile, 68 GiB cache, greedy, thinking disabled, max_tokens 96 per turn)",
+  "model": "DeepRiver-V4.1-Flash-Native",
+  "records": [
+    {
+      "turn": 1,
+      "prompt_tokens": 31832,
+      "cached_tokens": 0,
+      "prefill_tokens": null,
+      "generated_tokens": 25,
+      "ttft_s": 56.268584213015856,
+      "total_s": 83.60857543500606,
+      "decode_tok_s": 0.9144114128278106,
+      "cache_reuse": "none",
+      "cache_restored_bytes": 0,
+      "draft_acc": null,
+      "text": "This passage is a repetitive string of pangrams\u2014sentences containing every letter of the alphabet\u2014re"
+    },
+    {
+      "turn": 2,
+      "prompt_tokens": 31881,
+      "cached_tokens": 31857,
+      "prefill_tokens": null,
+      "generated_tokens": 31,
+      "ttft_s": 13.717342371994164,
+      "total_s": 34.55318569598603,
+      "decode_tok_s": 1.4878207480234027,
+      "cache_reuse": "live",
+      "cache_restored_bytes": 0,
+      "draft_acc": null,
+      "text": "Two concrete details are the sentence \"The quick brown fox jumps over the lazy dog\" and the sentence"
+    },
+    {
+      "turn": 3,
+      "prompt_tokens": 31935,
+      "cached_tokens": 31912,
+      "prefill_tokens": null,
+      "generated_tokens": 28,
+      "ttft_s": 12.03950610703373,
+      "total_s": 34.38630138200824,
+      "decode_tok_s": 1.2529760781781416,
+      "cache_reuse": "live",
+      "cache_restored_bytes": 0,
+      "draft_acc": null,
+      "text": "The passage uses a neutral, mechanical tone, since it simply repeats the same four pangrams over and"
+    },
+    {
+      "turn": 4,
+      "prompt_tokens": 31990,
+      "cached_tokens": 31963,
+      "prefill_tokens": null,
+      "generated_tokens": 33,
+      "ttft_s": 13.681296388996998,
+      "total_s": 36.91154757401091,
+      "decode_tok_s": 1.4205614798211332,
+      "cache_reuse": "live",
+      "cache_restored_bytes": 0,
+      "draft_acc": null,
+      "text": "A careful reader might ask why the same four pangrams are repeated so many times\u2014whether it's a test"
+    }
+  ]
+}

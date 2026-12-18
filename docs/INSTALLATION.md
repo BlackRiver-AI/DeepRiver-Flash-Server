@@ -88,7 +88,7 @@ git submodule update --init --recursive
 ```
 
 `vendor/gufo` must be at commit
-`adb90a3618869d27ec94d10908324d899527f7b2` (recorded in `vendor/UPSTREAM`).
+`b4ffa663343bc76d565d554a91a4985e8fe005e7` (recorded in `vendor/UPSTREAM`).
 `scripts/prepare-source.sh` refuses to run if the checkout is at another
 commit.
 
@@ -168,7 +168,7 @@ discovery expects a table-only shard.
 │   ├── deepriver.env              reviewed defaults, full stack
 │   ├── deepriver.validation.env   32K / safe / DSpark+vision off
 │   └── model-manifest.json        pinned files, sizes, sha256
-├── patches/0001..0027
+├── patches/0001..0004
 ├── scripts/                       bootstrap-deps, prepare-source, build,
 │                                  build-watch, check-static, test-loader
 ├── tools/                         preflight, memory_budget, model_compat_check,
@@ -199,7 +199,7 @@ cd /opt/deepriver
 # 1. Headers, isolated under deps/sysroot (no sudo, no system change)
 scripts/bootstrap-deps.sh
 
-# 2. vendor/gufo + patches/0001..0027 -> build/src (idempotent)
+# 2. vendor/gufo + patches/0001..0004 -> build/src (idempotent)
 scripts/prepare-source.sh
 
 # 3. configure, compile, install -> bin/gufo
@@ -233,7 +233,7 @@ while memory pressure stays low.
 Expected result:
 
 ```
-version     gufo 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)
+version     gufo 0.43.0-deepriver (b4ffa663343bc76d565d554a91a4985e8fe005e7)
 binary      bin/gufo, 455,238,424 bytes, 293 targets
 arch        102 gfx1151 code-object strings
 ```
@@ -428,7 +428,7 @@ git checkout v0.1-baseline          # recorded commit 7f9f301; patches/ then hol
 git submodule update --init --recursive
 scripts/prepare-source.sh
 scripts/build.sh
-bin/gufo --version                  # gufo 0.42.0-deepriver (adb90a3…)
+bin/gufo --version                  # gufo 0.43.0-deepriver (b4ffa66…)
 ```
 
 The tag's own `patches/` directory contains only

@@ -24,7 +24,7 @@ by default.
 | GET | `/metrics`, `/v1/metrics` | Prometheus text exposition |
 | GET | `/props` | llama-server props: context, slots, sampling defaults |
 | GET | `/slots`, `/v1/slots` | llama-server slot array |
-| GET | `/lora-adapters` | adapter list (empty for this provider) |
+| GET | `/lora-adapters` | registered text adapters with default scales |
 | POST | `/lora-adapters` | set adapter scales |
 | POST | `/v1/chat/completions` | chat, streaming or not, tools, images |
 | POST | `/v1/chat/completions/input_tokens` | token count for a chat body |
@@ -143,6 +143,7 @@ data: [DONE]
 | `chat_template_kwargs` | object | passed to the template; `reasoning_effort` must agree with the top level |
 | `cache_prompt` | boolean | allow prefix restore for this request |
 | `cache_persist` | boolean | allow writing the resulting state to the disk cache |
+| `lora` | array | request-scoped adapter selection `[{"id":0,"scale":0.5}]`; omitted/null/empty inherits `/lora-adapters` defaults, non-empty replaces them; scale 0 selects stock; invalid IDs/duplicates/missing scale return 400 |
 
 On `/v1/completions`, `/v1/responses` and `/v1/messages`, `n` and `best_of` must
 be exactly 1 and `echo`, `store`, `background` must be false. Fields the
@@ -158,8 +159,10 @@ silently ignored.
 
 Accepted by the chat decoder but **not validated by this project**:
 `response_format` (JSON/schema or grammar), `logprobs` / `top_logprobs`,
-`ignore_eos`, `return_progress`, `cache_capture`, `lora`. They are implemented
-upstream; no test in this repository exercises them.
+`ignore_eos`, `return_progress`, `cache_capture`. They are implemented
+upstream; no test in this repository exercises them. `lora` is validated in
+v0.5 on the Native checkpoint (see README "Text adapters" and
+`docs/VALIDATION.md` section 18).
 
 Message parts:
 

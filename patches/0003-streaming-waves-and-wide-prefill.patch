@@ -1,0 +1,1538 @@
+diff -ruN a/src/models/deepseek41flash/runtime/v41_decode.cpp b/src/models/deepseek41flash/runtime/v41_decode.cpp
+--- a/src/models/deepseek41flash/runtime/v41_decode.cpp	2026-12-17 13:58:54.000000000 +0000
++++ b/src/models/deepseek41flash/runtime/v41_decode.cpp	2026-12-17 23:47:19.690873397 +0000
+@@ -11,15 +11,19 @@
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
++#include <chrono>
+ #include <cmath>
++#include <cstdlib>
+ #include <condition_variable>
+ #include <cstdio>
+ #include <cstring>
++#include <fstream>
+ #include <future>
+ #include <gufo/ext/experimental/device_lora.hpp>
+ #include <memory>
+ #include <mutex>
+ #include <optional>
++#include <string>
+ #include <thread>
+ #include <utility>
+ #include <vector>
+@@ -126,6 +130,13 @@
+     case DS41_TENSOR_F32:
+       memcpy(out, src, n * sizeof(float));
+       return true;
++    case DS41_TENSOR_BF16:
++      /* Native checkpoints store the token embedding and head in BF16. */
++      for (uint32_t i = 0; i < n; i++) {
++        const uint32_t bits = (uint32_t)read_u16(src + 2 * i) << 16;
++        memcpy(out + i, &bits, sizeof(bits));
++      }
++      return true;
+     case DS41_TENSOR_Q8_0:
+       for (uint32_t b = 0; b < n / 32; b++, src += 34) {
+         const float d = half_to_float(read_u16(src));
+@@ -285,6 +296,16 @@
+ 
+ constexpr uint32_t kLogitRows = 64;  // output projection rows per pass
+ 
++/* Sub-expert streaming waves (v41 MoE overlap): the largest route batch
++ * launched piecewise as gate/up and down pieces land, and the pinned staging
++ * ring that feeds each wave's route mask to the device. */
++constexpr uint32_t kWaveMaxRows = DS41_V41_EXPERT_PLAN_SLOTS;
++constexpr uint32_t kWaveRing = 16;
++/* Deterministic stall-time lookahead threshold (BlackRiver): a batch whose
++ * layer has at least this many unguessed cold demand bytes predicts the next
++ * layer's router while its reads stream. Zero timing dependence. */
++constexpr uint64_t kLookaheadMinBytes = 8ull << 20;
++
+ /* Batch scratch, `capacity` rows per activation. No scratch value outlives
+  * an evaluation and the engine serializes evaluations, so every decoder of
+  * one engine and context shares one set. */
+@@ -318,6 +339,12 @@
+   /* The streamed store's split gate+up passes: the resident-expert plan that
+    * overlaps the projection reads, and the read-expert plan after them. */
+   int32_t* expert_plan_split[2] = {nullptr, nullptr};
++  /* Route masks for sub-expert streaming waves: one device row of ids and a
++   * pinned ring of host sources, each with an event that keeps a slot from
++   * being reused while its upload is still queued. */
++  int32_t* wave_ids = nullptr;
++  int32_t* wave_pinned = nullptr;
++  hipEvent_t wave_events[kWaveRing] = {};
+   float *g6 = nullptr, *u6 = nullptr, *mid6 = nullptr, *down6 = nullptr;
+   float *sg = nullptr, *su = nullptr, *sm = nullptr, *sd = nullptr;
+   float *engram_in = nullptr, *engram_kv = nullptr, *logits = nullptr;
+@@ -372,6 +399,12 @@
+     std::unique_lock<std::mutex> lock(mu_);
+     EnsureWorkersLocked();
+     done_cv_.wait(lock, [&] { return tail_ - completed_ < kRing; });
++    if (stats_enabled_) {
++      jobs_.fetch_add(1, std::memory_order_relaxed);
++      rows_.fetch_add(count, std::memory_order_relaxed);
++      bytes_.fetch_add(count * engine->engram->row_bytes,
++                       std::memory_order_relaxed);
++    }
+     const uint64_t ticket = ++tail_;
+     Job& j = ring_[(ticket - 1) % kRing];
+     j.engine = engine;
+@@ -398,7 +431,17 @@
+     if (ticket == 0)
+       return true;
+     std::unique_lock<std::mutex> lock(mu_);
++    const auto start = stats_enabled_ ? std::chrono::steady_clock::now()
++                                      : std::chrono::steady_clock::time_point{};
+     done_cv_.wait(lock, [&] { return completed_ >= ticket; });
++    if (stats_enabled_) {
++      const auto now = std::chrono::steady_clock::now();
++      wait_ns_.fetch_add(
++          std::chrono::duration_cast<std::chrono::nanoseconds>(now - start)
++              .count(),
++          std::memory_order_relaxed);
++      MaybeLog(now);
++    }
+     return ok_ring_[(ticket - 1) % kRing];
+   }
+ 
+@@ -412,9 +455,49 @@
+       if (t.joinable())
+         t.join();
+     workers_.clear();
++    Log("total");
+   }
+ 
+ private:
++  void Log(const char* tag) const {
++    if (!stats_enabled_)
++      return;
++    const uint64_t rows = rows_.load(std::memory_order_relaxed);
++    const uint64_t jobs = jobs_.load(std::memory_order_relaxed);
++    const uint64_t bytes = bytes_.load(std::memory_order_relaxed);
++    const uint64_t read_ns = read_ns_.load(std::memory_order_relaxed);
++    const uint64_t dequant_ns = dequant_ns_.load(std::memory_order_relaxed);
++    const uint64_t wait_ns = wait_ns_.load(std::memory_order_relaxed);
++    const double us = rows ? 1e-3 / static_cast<double>(rows) : 0.0;
++    fprintf(stderr,
++            "ds41: Engram %s: jobs=%llu rows=%llu read=%.2f MiB "
++            "read_cpu=%.2f ms (%.2f us/row) dequant=%.2f ms (%.2f us/row) "
++            "host_wait=%.2f ms\n",
++            tag, (unsigned long long)jobs, (unsigned long long)rows,
++            static_cast<double>(bytes) / (1024.0 * 1024.0),
++            static_cast<double>(read_ns) / 1e6,
++            static_cast<double>(read_ns) * us,
++            static_cast<double>(dequant_ns) / 1e6,
++            static_cast<double>(dequant_ns) * us,
++            static_cast<double>(wait_ns) / 1e6);
++  }
++
++  void MaybeLog(std::chrono::steady_clock::time_point now) {
++    if (!stats_enabled_)
++      return;
++    const uint64_t now_ns =
++        std::chrono::duration_cast<std::chrono::nanoseconds>(
++            now.time_since_epoch())
++            .count();
++    uint64_t last = last_log_ns_.load(std::memory_order_relaxed);
++    if (now_ns - last < 2000000000ull)
++      return;
++    if (!last_log_ns_.compare_exchange_strong(last, now_ns,
++                                              std::memory_order_relaxed))
++      return;
++    Log("interval");
++  }
++
+   struct Job {
+     const ds41_engine* engine = nullptr;
+     const int64_t* rows = nullptr;
+@@ -502,13 +585,34 @@
+           }
+           const uint64_t at = base + (uint64_t)rows[i] * row_bytes;
+           bool ok = cache && cache->Get(rows[i], raw.data());
++          auto read_start = stats_enabled_
++                                ? std::chrono::steady_clock::now()
++                                : std::chrono::steady_clock::time_point{};
+           if (!ok) {
+             ok = gufo::platform::ReadFileAt(fd, raw.data(), row_bytes, at) ==
+                  row_bytes;
+             if (ok && cache)
+               cache->Put(rows[i], raw.data());
+           }
+-          if (!ok || !dequant_row(type, raw.data(), dst, DS41_ENGRAM_HEAD_DIM))
++          const auto read_end = stats_enabled_
++                                    ? std::chrono::steady_clock::now()
++                                    : std::chrono::steady_clock::time_point{};
++          const bool decoded =
++              ok && dequant_row(type, raw.data(), dst, DS41_ENGRAM_HEAD_DIM);
++          if (stats_enabled_ && ok) {
++            const auto dequant_end = std::chrono::steady_clock::now();
++            read_ns_.fetch_add(
++                std::chrono::duration_cast<std::chrono::nanoseconds>(
++                    read_end - read_start)
++                    .count(),
++                std::memory_order_relaxed);
++            dequant_ns_.fetch_add(
++                std::chrono::duration_cast<std::chrono::nanoseconds>(
++                    dequant_end - read_end)
++                    .count(),
++                std::memory_order_relaxed);
++          }
++          if (!decoded)
+             job->ok.store(false, std::memory_order_relaxed);
+         }
+       }
+@@ -541,6 +645,9 @@
+   uint64_t tail_ = 0;
+   uint64_t completed_ = 0;
+   bool stop_ = false;
++  const bool stats_enabled_{std::getenv("DS41_ENGRAM_STATS") != nullptr};
++  std::atomic<uint64_t> jobs_{0}, rows_{0}, bytes_{0}, read_ns_{0},
++      dequant_ns_{0}, wait_ns_{0}, last_log_ns_{0};
+ };
+ 
+ /* Device pages mapped at chosen addresses; ranges whose buffers are never
+@@ -706,6 +813,11 @@
+         (void)hipHostFree(p);
+     if (narrow.embd_pinned)
+       (void)hipHostFree(narrow.embd_pinned);
++    for (hipEvent_t e : narrow.wave_events)
++      if (e)
++        (void)hipEventDestroy(e);
++    if (narrow.wave_pinned)
++      (void)hipHostFree(narrow.wave_pinned);
+     tail_pages.Unmap();
+     narrow_pages.Unmap();
+     if (wide_va)
+@@ -883,6 +995,13 @@
+   uint32_t* lora_status = nullptr;
+   float* lora_pool_backup = nullptr;
+   bool lora_nonfinite = false;
++  /* Env-gated Turbo calibration (DS41_IMATRIX_DUMP=path): per-layer squared
++   * input activation sums for routed gate/up and down. Written as JSON on
++   * destroy. */
++  bool imatrix_capture = false;
++  std::string imatrix_path;
++  float* imatrix_gate = nullptr;  // device [DS41_N_LAYER * kDim]
++  float* imatrix_down = nullptr;  // device [DS41_N_LAYER * DS41_N_FF_EXP]
+ };
+ 
+ namespace {
+@@ -992,15 +1111,19 @@
+ 
+ bool gemv_type(uint32_t type) {
+   return type == DS41_TENSOR_Q5_K || type == DS41_TENSOR_Q6_K ||
+-         type == DS41_TENSOR_Q8_0;
++         type == DS41_TENSOR_Q8_0 || type == DS41_TENSOR_MXFP8;
+ }
+ 
+-/* Batches of Q5_K, Q6_K and Q8_0 rows run on the FP16 matrix cores
+- * (ds41_v41_dense_f16). */
++/* Batches of Q5_K, Q6_K, Q8_0 and native MXFP8 rows run on the FP16
++ * matrix cores (ds41_v41_dense_f16). */
+ bool dense_f16(uint32_t type, uint32_t rows, uint32_t k, uint32_t n) {
+-  return n > 8 &&
++  static const bool enabled = [] {
++    const char* v = std::getenv("DS41_DENSE_F16");
++    return !v || !*v || std::atoi(v) != 0;
++  }();
++  return enabled && n > 8 &&
+          (type == DS41_TENSOR_Q5_K || type == DS41_TENSOR_Q6_K ||
+-          type == DS41_TENSOR_Q8_0) &&
++          type == DS41_TENSOR_Q8_0 || type == DS41_TENSOR_MXFP8) &&
+          rows % 256 == 0 && k % 256 == 0;
+ }
+ 
+@@ -1061,6 +1184,18 @@
+                    rows) == 0;
+       if (dense_f16(type, rows, k, n))
+         return ds41_v41_dense_f16((int)type, p, x, out, rows, n, k, 1, 0) == 0;
++      if (type == DS41_TENSOR_MXFP8) {
++        /* Native MXFP8 has no MMQ path; the decode GEMV takes up to 16 rows
++         * per launch, so other batches run as chunks of 16. */
++        for (uint32_t t = 0; t < n; t += 16) {
++          const uint32_t cols = std::min(16u, n - t);
++          if (ds41_v41_gemv((int)type, p, x + (uint64_t)t * k,
++                            out + (uint64_t)t * rows, rows, k, 0,
++                            gemv_slices(type, rows, k), cols, k, rows))
++            return false;
++        }
++        return true;
++      }
+       for (uint32_t t = 0; t < n; t += 8) {
+         const uint32_t cols = std::min(8u, n - t);
+         if (ds41_mmq_dense_vec_typed((int)type, p, x + (uint64_t)t * k,
+@@ -2107,10 +2242,14 @@
+                                     n >= kPrefillPredictTokens);
+ }
+ 
+-/* A prompt batch's next layer, routed on this layer's FFN input. */
+-void predict_next_layer(ds41_decoder* d, uint32_t il, uint32_t n) {
++/* Next layer lookahead: prompt batches always; smaller batches once the
++ * current layer's cold demand reaches the deterministic 8 MiB threshold. */
++void predict_next_layer(ds41_decoder* d, uint32_t il, uint32_t n,
++                        uint64_t miss_bytes) {
+   if (d->tracing || !d->engine->expert_store || !d->pred_ok ||
+-      il + 1 >= d->pass_end || n <= DS41_DECODER_MAX_JOINT)
++      il + 1 >= d->pass_end)
++    return;
++  if (n < kPrefillPredictTokens && miss_bytes < kLookaheadMinBytes)
+     return;
+   predict_layer(d, il + 1, n);
+ }
+@@ -2269,6 +2408,8 @@
+     bool gate_up_done = false;
+     bool down_done = false;
+     bool shared_done = false;
++    bool full_done = false;  // every routed row ran in the wave overlap
++    uint32_t wave_slot = 0;
+     ds41_expert_overlap info{};
+   };
+   StreamWork work{d,
+@@ -2288,19 +2429,294 @@
+   const auto streamed_overlap = [](void* context,
+                                    const ds41_expert_overlap* info) {
+     StreamWork& w = *static_cast<StreamWork*>(context);
+-    if (!w.shared_done && !shared_moe(w.d, w.layer, w.n, w.x16))
++    if (!w.shared_done && !shared_moe(w.d, w.layer, w.n, w.x16, false))
+       return false;
+-    /* A layer that read only a few of its rows (a cache holding nearly
+-     * every expert) predicts nothing worth a router pass: the prediction's
+-     * reads of experts the next layer does not route cost more than the
+-     * rare misses it would hide. */
+-    if (!info || (uint64_t)info->miss_rows * kPredictMissShare >= info->rows)
+-      predict_next_layer(w.d, w.il, w.n);
++    predict_next_layer(w.d, w.il, w.n, info ? info->miss_bytes : 0);
+     /* A TP2 rank's down projection needs the gathered SwiGLU rows, and both
+      * ranks must gather in one order whatever their caches hold: the routed
+      * rows all run after the reads. */
+     if (w.d->engine->tp)
+       return true;
++    const uint64_t wave_gate_bytes =
++        (uint64_t)DS41_N_FF_EXP * kDim / 256 * expert_block_bytes(w.gate_type);
++    const uint64_t wave_down_bytes = (uint64_t)DS41_N_FF_EXP * kDim / 256 *
++                                     expert_block_bytes(w.down_type);
++    const bool wave_mode =
++        info && info->table && info->routes_host && info->expert_hit &&
++        info->rows == w.rows && w.rows > 0 && w.rows <= kWaveMaxRows &&
++        w.fused && (w.f16 || w.small) && wave_gate_bytes && wave_down_bytes &&
++        w.d->wave_ids && w.d->wave_pinned;
++    if (wave_mode) {
++      const uint32_t n_exp = n_expert(w.d);
++      const uint32_t n_routes = w.rows;
++      const int32_t* routes_host = info->routes_host;
++      const uint8_t* expert_hit = info->expert_hit;
++      const auto* t0 = static_cast<const void* const*>(info->table[0]);
++      const auto* t1 = static_cast<const void* const*>(info->table[1]);
++      const auto* t2 = static_cast<const void* const*>(info->table[2]);
++      uint32_t* wave_slot_ptr = &w.wave_slot;
++      const auto upload_wave = [&](const std::vector<uint32_t>& exps,
++                                   bool match_hit) -> bool {
++        std::array<uint8_t, DS41_MAX_EXPERT> sel{};
++        for (uint32_t e : exps)
++          if (e < DS41_MAX_EXPERT)
++            sel[e] = 1;
++        const uint32_t slot = (*wave_slot_ptr)++ % kWaveRing;
++        if (w.d->wave_events[slot]) {
++          const hipError_t q = hipEventQuery(w.d->wave_events[slot]);
++          if (q == hipErrorNotReady &&
++              hipEventSynchronize(w.d->wave_events[slot]) != hipSuccess)
++            return false;
++        }
++        int32_t* host = w.d->wave_pinned + (uint64_t)slot * kWaveMaxRows;
++        bool any = false;
++        for (uint32_t i = 0; i < n_routes; ++i) {
++          const int32_t id = routes_host[i];
++          if (id >= 0 && id < (int32_t)n_exp &&
++              (match_hit ? (expert_hit[id] != 0) : (sel[id] != 0))) {
++            host[i] = id;
++            any = true;
++          } else {
++            host[i] = -1;
++          }
++        }
++        if (!any)
++          return true;
++        if (hipMemcpyAsync(w.d->wave_ids, host,
++                           (uint64_t)n_routes * sizeof(int32_t),
++                           hipMemcpyHostToDevice, nullptr) != hipSuccess)
++          return false;
++        if (hipEventRecord(w.d->wave_events[slot], nullptr) != hipSuccess)
++          return false;
++        return true;
++      };
++      const auto launch_gate_up = [&](const std::vector<uint32_t>& exps,
++                                      bool match_hit) -> bool {
++        if (!upload_wave(exps, match_hit))
++          return false;
++        bool any = false;
++        for (uint32_t i = 0; i < n_routes; ++i)
++          if (routes_host[i] >= 0 && routes_host[i] < (int32_t)n_exp &&
++              (match_hit ? (expert_hit[routes_host[i]] != 0) : false))
++            any = true;
++        if (!match_hit) {
++          any = false;
++          std::array<uint8_t, DS41_MAX_EXPERT> sel{};
++          for (uint32_t e : exps)
++            if (e < DS41_MAX_EXPERT)
++              sel[e] = 1;
++          for (uint32_t i = 0; i < n_routes; ++i) {
++            const int32_t id = routes_host[i];
++            if (id >= 0 && id < (int32_t)n_exp && !expert_hit[id] && sel[id]) {
++              any = true;
++              break;
++            }
++          }
++        }
++        if (!any)
++          return true;
++        if (w.f16) {
++          int32_t* plan_rows = w.d->routed_plan;
++          int32_t* plan_bounds = plan_rows + w.rows;
++          int32_t* plan_tiles = plan_bounds + n_exp + 1;
++          const uint32_t tile_slots =
++              ds41_v41_routed_tile_slots(w.rows, n_exp);
++          const uint32_t n_tiles =
++              std::min<uint32_t>(w.rows, w.rows / tile_slots + n_exp);
++          if (ds41_v41_routed_plan_device(w.d->wave_ids, w.rows, n_exp,
++                                          plan_rows, plan_bounds, plan_tiles,
++                                          tile_slots) != 0 ||
++              ds41_v41_routed_f16(
++                  w.gate_type, t0, t1, wave_gate_bytes, w.x16, w.used,
++                  plan_rows, plan_bounds, plan_tiles, n_tiles, tile_slots,
++                  w.d->route_w, kSwigluLimit, w.mid16, 1, DS41_N_FF_EXP, kDim,
++                  t0, t1) != 0)
++            return false;
++          return true;
++        }
++        if (w.n == 1) {
++          return ds41_v41_gemv_experts_swiglu(
++                     w.gate_type, t0, t1, wave_gate_bytes, w.d->wave_ids,
++                     w.rows, w.d->xn, 0, 1, w.d->route_w, kSwigluLimit,
++                     w.d->mid6, DS41_N_FF_EXP, kDim, t0, t1, 0) == 0;
++        }
++        return ds41_v41_expert_plan(w.d->wave_ids, w.rows, w.plan_hit) == 0 &&
++               ds41_v41_gemv_experts_grouped(
++                   w.gate_type, t0, t1, w.d->route_w, kSwigluLimit,
++                   wave_gate_bytes, w.plan_hit, w.rows, w.n, w.d->xn, kDim,
++                   w.used, w.d->mid6, DS41_N_FF_EXP, kDim, t0, t1, 0) == 0;
++      };
++      const auto launch_down = [&](const std::vector<uint32_t>& exps,
++                                   bool match_hit) -> bool {
++        if (!upload_wave(exps, match_hit))
++          return false;
++        bool any = false;
++        if (match_hit) {
++          for (uint32_t i = 0; i < n_routes; ++i)
++            if (routes_host[i] >= 0 && routes_host[i] < (int32_t)n_exp &&
++                expert_hit[routes_host[i]] != 0)
++              any = true;
++        } else {
++          std::array<uint8_t, DS41_MAX_EXPERT> sel{};
++          for (uint32_t e : exps)
++            if (e < DS41_MAX_EXPERT)
++              sel[e] = 1;
++          for (uint32_t i = 0; i < n_routes; ++i) {
++            const int32_t id = routes_host[i];
++            if (id >= 0 && id < (int32_t)n_exp && !expert_hit[id] && sel[id]) {
++              any = true;
++              break;
++            }
++          }
++        }
++        if (!any)
++          return true;
++        if (w.f16) {
++          int32_t* plan_rows = w.d->routed_plan;
++          int32_t* plan_bounds = plan_rows + w.rows;
++          int32_t* plan_tiles = plan_bounds + n_exp + 1;
++          const uint32_t tile_slots =
++              ds41_v41_routed_tile_slots(w.rows, n_exp);
++          const uint32_t n_tiles =
++              std::min<uint32_t>(w.rows, w.rows / tile_slots + n_exp);
++          if (ds41_v41_routed_plan_device(w.d->wave_ids, w.rows, n_exp,
++                                          plan_rows, plan_bounds, plan_tiles,
++                                          tile_slots) != 0 ||
++              ds41_v41_routed_f16(w.down_type, t2, nullptr, wave_down_bytes,
++                                  w.mid16, 1, plan_rows, plan_bounds,
++                                  plan_tiles, n_tiles, tile_slots, nullptr,
++                                  0.0f, w.d->down6, 0, kDim, DS41_N_FF_EXP, t2,
++                                  nullptr) != 0)
++            return false;
++          return true;
++        }
++        if (w.n == 1) {
++          return ds41_v41_gemv_experts(
++                     w.down_type, t2, wave_down_bytes, w.d->wave_ids, w.rows,
++                     w.d->mid6, DS41_N_FF_EXP, 1, w.d->down6, kDim,
++                     DS41_N_FF_EXP, t2, 0) == 0;
++        }
++        return ds41_v41_expert_plan(w.d->wave_ids, w.rows, w.plan_hit) == 0 &&
++               ds41_v41_gemv_experts_grouped(
++                   w.down_type, t2, nullptr, nullptr, 0.0f, wave_down_bytes,
++                   w.plan_hit, w.rows, w.n, w.d->mid6, DS41_N_FF_EXP, 1,
++                   w.d->down6, kDim, DS41_N_FF_EXP, t2, nullptr, 0) == 0;
++      };
++      /* Dropped route rows (negative ids) must read as zero after the wave
++       * launches; zero their activation rows explicitly since every launch
++       * leaves dropped rows untouched so waves can fill disjoint subsets. */
++      for (uint32_t i = 0; i < n_routes; ++i) {
++        if (routes_host[i] >= 0)
++          continue;
++        if (hipMemsetAsync(w.d->mid6 + (uint64_t)i * DS41_N_FF_EXP, 0,
++                           DS41_N_FF_EXP * sizeof(float), nullptr) !=
++                hipSuccess ||
++            hipMemsetAsync(w.d->down6 + (uint64_t)i * kDim, 0,
++                           (uint64_t)kDim * sizeof(float), nullptr) !=
++                hipSuccess)
++          return false;
++        if (w.f16 &&
++            hipMemsetAsync(w.mid16 + (uint64_t)i * DS41_N_FF_EXP, 0,
++                           DS41_N_FF_EXP * sizeof(uint16_t), nullptr) !=
++                hipSuccess)
++          return false;
++      }
++      std::vector<uint32_t> hit_list, miss_list;
++      {
++        std::array<uint8_t, DS41_MAX_EXPERT> seen_hit{}, seen_miss{};
++        for (uint32_t i = 0; i < n_routes; ++i) {
++          const int32_t id = routes_host[i];
++          if (id < 0 || id >= (int32_t)n_exp)
++            continue;
++          if (expert_hit[id]) {
++            if (!seen_hit[id]) {
++              seen_hit[id] = 1;
++              hit_list.push_back((uint32_t)id);
++            }
++          } else if (!seen_miss[id]) {
++            seen_miss[id] = 1;
++            miss_list.push_back((uint32_t)id);
++          }
++        }
++      }
++      if (!hit_list.empty()) {
++        if (!launch_gate_up(hit_list, true) ||
++            !launch_down(hit_list, true))
++          return false;
++      }
++      std::array<uint8_t, DS41_MAX_EXPERT> gate_launched{}, down_launched{};
++      uint32_t miss_done = 0;
++      if (miss_list.empty())
++        w.full_done = true;
++      while (miss_done < miss_list.size()) {
++        if (ds41_expert_store_demand_failed(w.d->engine->expert_store))
++          return false;
++        bool progressed = false;
++        std::vector<uint32_t> gu_ready, down_ready;
++        for (uint32_t e : miss_list) {
++          if (gate_launched[e])
++            continue;
++          if (ds41_expert_store_parts_ready(w.d->engine->expert_store,
++                                            info->layer, e, 0x3))
++            gu_ready.push_back(e);
++        }
++        if (!gu_ready.empty()) {
++          if (!launch_gate_up(gu_ready, false))
++            return false;
++          for (uint32_t e : gu_ready)
++            gate_launched[e] = 1;
++          progressed = true;
++        }
++        for (uint32_t e : miss_list) {
++          if (!gate_launched[e] || down_launched[e])
++            continue;
++          if (ds41_expert_store_parts_ready(w.d->engine->expert_store,
++                                            info->layer, e, 0x4))
++            down_ready.push_back(e);
++        }
++        if (!down_ready.empty()) {
++          if (!launch_down(down_ready, false))
++            return false;
++          for (uint32_t e : down_ready) {
++            down_launched[e] = 1;
++            ++miss_done;
++          }
++          progressed = true;
++        }
++        if (miss_done == miss_list.size())
++          break;
++        if (progressed)
++          continue;
++        if (!ds41_expert_store_demand_done(w.d->engine->expert_store)) {
++          std::this_thread::sleep_for(std::chrono::microseconds(20));
++          continue;
++        }
++        /* All reads of the phase completed. Rescan the readiness bits after
++         * the completion check's acquire: a worker can set the last piece bit
++         * between this iteration's scan and DemandDone, which would otherwise
++         * make a finished phase look stuck. */
++        bool ready_now = false;
++        for (uint32_t e : miss_list) {
++          if (!gate_launched[e] &&
++              ds41_expert_store_parts_ready(w.d->engine->expert_store,
++                                            info->layer, e, 0x3)) {
++            ready_now = true;
++            break;
++          }
++          if (gate_launched[e] && !down_launched[e] &&
++              ds41_expert_store_parts_ready(w.d->engine->expert_store,
++                                            info->layer, e, 0x4)) {
++            ready_now = true;
++            break;
++          }
++        }
++        if (ready_now)
++          continue;
++        return false;
++      }
++      w.full_done = true;
++      return true;
++    }
+     if (!info || !info->hit_ids || info->miss_rows == 0 ||
+         info->miss_rows == info->rows || !w.fused || !(w.f16 || w.small))
+       return true;
+@@ -2443,6 +2859,7 @@
+       d->engine->expert_store ? static_cast<const void* const*>(up) : nullptr;
+   const void* const* down_table =
+       d->engine->expert_store ? static_cast<const void* const*>(down) : nullptr;
++  if (!work.full_done) {
+   const int32_t* small_plan = d->expert_plan;
+   if (grouped) {
+     const int32_t* plan_ids =
+@@ -2732,6 +3149,15 @@
+                              static_cast<float*>(tp_own(d)), dim_out, n) == 0 &&
+            tp_gather(d, tp_own(d), d->sd, n, kDim, ds41_tp_split::kDimRows,
+                      sizeof(float));
++  }
++  if (d->imatrix_capture && n == 1) {
++    if (ds41_v41_accumulate_sq_cols(
++            d->xn, kDim, 1, d->imatrix_gate + (uint64_t)il * kDim) ||
++        ds41_v41_accumulate_sq_cols(
++            d->mid6, DS41_N_FF_EXP, (uint32_t)rows,
++            d->imatrix_down + (uint64_t)il * DS41_N_FF_EXP))
++      return false;
++  }
+   /* A streamed layer ran the shared expert beside its reads. */
+   if (!d->engine->expert_store && !shared_moe(d, l, n, shared_x16))
+     return false;
+@@ -3142,8 +3568,9 @@
+         sh->device, DS41_V41_EXPERT_PLAN_INTS(DS41_V41_EXPERT_PLAN_SLOTS));
+     a.expert_plan_split[1] = alloc<int32_t>(
+         sh->device, DS41_V41_EXPERT_PLAN_INTS(DS41_V41_EXPERT_PLAN_SLOTS));
++    a.wave_ids = alloc<int32_t>(sh->device, kWaveMaxRows);
+     ok = a.block_select && a.expert_plan && a.expert_plan_split[0] &&
+-         a.expert_plan_split[1];
++         a.expert_plan_split[1] && a.wave_ids;
+   }
+   for (uint32_t slot = 0; slot < DS41_N_ENGRAM_LAYER && ok; slot++)
+     ok = hipHostMalloc(&a.engram_pinned[slot],
+@@ -3152,6 +3579,14 @@
+                        cap * kEngramIn * sizeof(float)) == hipSuccess;
+   ok = ok && hipHostMalloc(&a.embd_pinned,
+                            cap * (kDim + kHc) * sizeof(float)) == hipSuccess;
++  if (ok) {
++    ok = hipHostMalloc(&a.wave_pinned,
++                       (uint64_t)kWaveRing * kWaveMaxRows * sizeof(int32_t)) ==
++         hipSuccess;
++    for (uint32_t i = 0; i < kWaveRing && ok; ++i)
++      ok = hipEventCreateWithFlags(&a.wave_events[i],
++                                   hipEventDisableTiming) == hipSuccess;
++  }
+   sh->narrow = a;
+   if (!ok)
+     return nullptr;
+@@ -3234,6 +3669,16 @@
+                             : nullptr;
+   ok = ok && d->spec_window && d->spec_pool && d->lora_scratch &&
+        d->lora_status && (pool_backup_floats == 0 || d->lora_pool_backup);
++  if (const char* im = std::getenv("DS41_IMATRIX_DUMP"); ok && im && *im) {
++    d->imatrix_gate =
++        alloc<float>(d->allocations, (uint64_t)DS41_N_LAYER * kDim);
++    d->imatrix_down = alloc<float>(d->allocations,
++                                   (uint64_t)DS41_N_LAYER * DS41_N_FF_EXP);
++    if (d->imatrix_gate && d->imatrix_down) {
++      d->imatrix_capture = true;
++      d->imatrix_path = im;
++    }
++  }
+   const std::vector<float> plain = rope_inv_freq(DS41_ROPE_FREQ_BASE, 0);
+   const std::vector<float> compress =
+       rope_inv_freq(DS41_COMPRESS_ROPE_FREQ_BASE, DS41_ROPE_ORIG_CTX);
+@@ -3328,6 +3773,40 @@
+     (void)hipHostFree(d->pred_pinned);
+   if (d->trace_pinned)
+     (void)hipHostFree(d->trace_pinned);
++  if (d->imatrix_capture && d->imatrix_gate && d->imatrix_down &&
++      !d->imatrix_path.empty()) {
++    const size_t gn = (size_t)DS41_N_LAYER * kDim;
++    const size_t dn = (size_t)DS41_N_LAYER * DS41_N_FF_EXP;
++    std::vector<float> gate(gn), down(dn);
++    if (hipStreamSynchronize(0) == hipSuccess &&
++        hipMemcpy(gate.data(), d->imatrix_gate, gn * sizeof(float),
++                  hipMemcpyDeviceToHost) == hipSuccess &&
++        hipMemcpy(down.data(), d->imatrix_down, dn * sizeof(float),
++                  hipMemcpyDeviceToHost) == hipSuccess) {
++      std::ofstream out(d->imatrix_path, std::ios::trunc);
++      if (out) {
++        out << "{\"schema\":\"deepriver-turbo-imatrix-v1\",\"layers\":"
++            << DS41_N_LAYER << ",\"dim\":" << kDim
++            << ",\"ff\":" << DS41_N_FF_EXP << ",\"gate\":[";
++        for (uint32_t l = 0; l < DS41_N_LAYER; ++l) {
++          if (l) out << ',';
++          out << '[';
++          for (uint32_t c = 0; c < kDim; ++c)
++            out << (c ? "," : "") << gate[(size_t)l * kDim + c];
++          out << ']';
++        }
++        out << "],\"down\":[";
++        for (uint32_t l = 0; l < DS41_N_LAYER; ++l) {
++          if (l) out << ',';
++          out << '[';
++          for (uint32_t c = 0; c < DS41_N_FF_EXP; ++c)
++            out << (c ? "," : "") << down[(size_t)l * DS41_N_FF_EXP + c];
++          out << ']';
++        }
++        out << "]}";
++      }
++    }
++  }
+   d->lora.reset();  // waits for the plans' last launches
+   d->lora_retired.reset();
+   for (void* p : d->allocations)
+diff -ruN a/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp b/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp
+--- a/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/src/models/deepseek41flash/tests/expert_verify_bench_test.cpp	2026-12-17 21:19:57.405846781 +0000
+@@ -0,0 +1,310 @@
++// Routed-expert verification width benchmark.
++//
++// DSpark verifies several drafted rows in one target pass. The grouped expert
++// GEMV is what makes that affordable, and its cost depends on how many
++// *distinct* experts the rows route to, not on the row count. This binary
++// measures that directly for the types the checkpoint actually uses:
++//
++//   type       where                        shape (M x K)
++//   IQ1_M (29) routed gate/up/down           2304x5120, 5120x2304
++//   IQ2_XXS(16) reference for other builds   2304x5120, 5120x2304
++//
++// For every width 1..8 and every overlap pattern (all rows share one expert
++// set, two sets, or every row distinct) it
++//
++//   1. runs the grouped launch and the per-slot ungrouped launch and requires
++//      them to be bit-identical, exactly as the production contract states;
++//   2. times the grouped launch with HIP events and reports the effective
++//      bandwidth over the distinct expert bytes it had to read.
++//
++// Output is one JSON object per case on stdout, so the results can be kept as
++// evidence without a parser. Exits non-zero if any bit-exactness check fails.
++//
++//   deepseek41flash_expert_verify_bench_test            # all cases
++//   deepseek41flash_expert_verify_bench_test --quick    # widths 1,3,5 only
++
++#include <hip/hip_runtime.h>
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <random>
++#include <string>
++#include <vector>
++
++#include "ds41_v41.h"
++
++namespace {
++
++struct TypeCase {
++  const char* name;
++  int type;
++  int block_bytes;
++  int block_values;
++};
++
++/* The routed experts of the 1214 GSQ-RCO build are IQ1_M; IQ2_XXS is kept
++ * because other builds of the same architecture use it and the same dispatch
++ * decides both. */
++/* Production census (DS41_GEMM_STATS=1) shows the 1214 build routes experts
++ * through three types: IQ1_M 55% of grouped calls, IQ2_XXS 31%, IQ2_XS 15%.
++ * All three are measured. */
++constexpr TypeCase kTypes[] = {
++    {"IQ1_M", 29, 56, 256},
++    {"IQ2_XXS", 16, 66, 256},
++    {"IQ2_XS", 17, 74, 256},
++    /* v0.4 native backbone: E2M1 nibbles with an E8M0 scale per 32 values. */
++    {"MXFP4", 39, 17, 32},
++};
++
++int g_failed_allocations = 0;
++
++void* Alloc(std::size_t bytes) {
++  void* p = nullptr;
++  if (hipMalloc(&p, bytes) != hipSuccess) {
++    ++g_failed_allocations;
++    return nullptr;
++  }
++  return p;
++}
++
++template <typename T>
++T* Device(const std::vector<T>& host) {
++  void* p = Alloc(sizeof(T) * host.size());
++  if (!p)
++    return nullptr;
++  (void)hipMemcpy(p, host.data(), sizeof(T) * host.size(),
++                  hipMemcpyHostToDevice);
++  return static_cast<T*>(p);
++}
++
++std::vector<float> Host(const float* device, std::size_t n) {
++  std::vector<float> out(n);
++  (void)hipMemcpy(out.data(), device, sizeof(float) * n,
++                  hipMemcpyDeviceToHost);
++  return out;
++}
++
++uint16_t RandomHalf(std::mt19937& rng) {
++  const uint16_t exponent = static_cast<uint16_t>(7 + rng() % 3);
++  return static_cast<uint16_t>((rng() & 1) << 15 | exponent << 10 |
++                               (rng() & 0x3ff));
++}
++
++/* Random but structurally valid blocks: the dequantised values are normal
++ * magnitudes, which is what matters for both the arithmetic and the decode
++ * cost. IQ1_M keeps its f16 scale in the top nibbles of four scale words. */
++std::vector<uint8_t> RandomBlocks(const TypeCase& t, std::size_t blocks,
++                                  std::mt19937& rng) {
++  std::vector<uint8_t> data(blocks * t.block_bytes);
++  for (auto& byte : data)
++    byte = static_cast<uint8_t>(rng());
++  for (std::size_t b = 0; b < blocks; ++b) {
++    uint8_t* block = data.data() + b * t.block_bytes;
++    auto put = [&](int offset, uint16_t value) {
++      std::memcpy(block + offset, &value, 2);
++    };
++    if (t.type == 39) {
++      /* Valid MXFP4: a normal E8M0 exponent and random nibbles. The scale is
++       * the byte the kernel decodes, not a half like the IQ formats. */
++      block[0] = static_cast<uint8_t>(120 + rng() % 16);
++      for (int i = 1; i < 17; ++i) block[i] = static_cast<uint8_t>(rng());
++    } else if (t.type == 29) {
++      const uint16_t d = RandomHalf(rng) & 0x7fff;
++      put(0, static_cast<uint16_t>(d >> 12));
++      put(2, static_cast<uint16_t>(d >> 8));
++      put(4, static_cast<uint16_t>(d >> 4));
++      put(6, static_cast<uint16_t>(d));
++    } else {
++      put(0, RandomHalf(rng));
++    }
++  }
++  return data;
++}
++
++double Milliseconds(hipEvent_t a, hipEvent_t b) {
++  float ms = 0.0f;
++  (void)hipEventElapsedTime(&ms, a, b);
++  return ms;
++}
++
++/* The expert ids for one pattern. Rows are top-k groups of six slots; with
++ * `sets` distinct expert sets of six, row r takes set r % sets. */
++std::vector<int32_t> PatternIds(uint32_t rows, int sets, int kExperts) {
++  std::vector<int32_t> ids;
++  ids.reserve(rows * 6);
++  for (uint32_t row = 0; row < rows; ++row) {
++    const int set = static_cast<int>(row) % sets;
++    for (int j = 0; j < 6; ++j)
++      ids.push_back((set * 6 + j) % kExperts);
++  }
++  return ids;
++}
++
++struct CaseResult {
++  bool exact = false;
++  double ms = 0.0;
++  double gbps = 0.0;
++  uint32_t distinct = 0;
++};
++
++bool BitExact(const float* a, const float* b, std::size_t n) {
++  const auto ha = Host(a, n);
++  const auto hb = Host(b, n);
++  return std::memcmp(ha.data(), hb.data(), n * sizeof(float)) == 0;
++}
++
++}  // namespace
++
++int main(int argc, char** argv) {
++  int devices = 0;
++  if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
++    std::printf("no HIP device\n");
++    return 77;
++  }
++  bool quick = false;
++  for (int i = 1; i < argc; ++i)
++    if (std::strcmp(argv[i], "--quick") == 0)
++      quick = true;
++
++  constexpr int kExperts = 64;
++  std::mt19937 rng(1214);
++  std::normal_distribution<float> normal;
++  bool all_exact = true;
++
++  for (const auto& t : kTypes) {
++    for (int shape = 0; shape < 2; ++shape) {
++      const bool down = shape == 1;
++      const int M = down ? 5120 : 2304;
++      const int K = down ? 2304 : 5120;
++      const std::size_t expert_bytes =
++          static_cast<std::size_t>(M) * K / t.block_values * t.block_bytes;
++      const auto w = RandomBlocks(t, static_cast<std::size_t>(kExperts) * M *
++                                         K / t.block_values, rng);
++      auto* dw = Device(w);
++      if (!dw)
++        break;
++      /* Gate/up: one input row per verification row (six slots share it).
++       * Down: one input row per slot. */
++      const std::size_t x_rows = down ? 8 * 6 : 8;
++      std::vector<float> x(x_rows * K);
++      for (auto& v : x)
++        v = normal(rng);
++      auto* dx = Device(x);
++      std::vector<float> route(6 * 8);
++      for (auto& v : route)
++        v = std::fabs(normal(rng));
++      auto* droute = Device(route);
++
++      const std::size_t max_slots = 8 * 6;
++      float* d_out = static_cast<float*>(Alloc(sizeof(float) * max_slots * M));
++      float* d_ref = static_cast<float*>(Alloc(sizeof(float) * max_slots * M));
++      int32_t* d_plan = static_cast<int32_t*>(Alloc(
++          sizeof(int32_t) * DS41_V41_EXPERT_PLAN_INTS(max_slots)));
++      int32_t* d_ids = static_cast<int32_t*>(Alloc(sizeof(int32_t) * max_slots));
++
++      hipEvent_t start, stop;
++      (void)hipEventCreate(&start);
++      (void)hipEventCreate(&stop);
++
++      for (uint32_t rows = 1; rows <= 8; ++rows) {
++        if (quick && rows != 1 && rows != 3 && rows != 5)
++          continue;
++        std::vector<int> set_list = {1, 2};
++        if (rows > 2)
++          set_list.push_back(static_cast<int>(rows));
++        if (rows == 1)
++          set_list = {1};
++        for (int sets : set_list) {
++          const uint32_t slots = rows * 6;
++          const auto ids = PatternIds(rows, sets, kExperts);
++          (void)hipMemcpy(d_ids, ids.data(), sizeof(int32_t) * ids.size(),
++                          hipMemcpyHostToDevice);
++          if (ds41_v41_expert_plan(d_ids, slots, d_plan) != 0)
++            continue;
++          (void)hipMemcpyAsync(droute, route.data(), sizeof(float) * slots,
++                               hipMemcpyHostToDevice, 0);
++          (void)hipDeviceSynchronize();
++
++          /* Reference: one launch per row, which is the production
++           * single-row path, over the same inputs the grouped launch reads. */
++          for (uint32_t row = 0; row < rows; ++row) {
++            if (down) {
++              (void)ds41_v41_gemv_experts(
++                  t.type, dw, expert_bytes, d_ids + row * 6, 6,
++                  dx + static_cast<std::size_t>(row) * 6 * K, K, 1,
++                  d_ref + static_cast<std::size_t>(row) * 6 * M, M, K);
++            } else {
++              (void)ds41_v41_gemv_experts_swiglu(
++                  t.type, dw, dw, expert_bytes, d_ids + row * 6, 6,
++                  dx + static_cast<std::size_t>(row) * K, K, 6,
++                  droute + row * 6, 10.0f,
++                  d_ref + static_cast<std::size_t>(row) * 6 * M, M, K);
++            }
++          }
++          (void)hipDeviceSynchronize();
++
++          const auto grouped = [&]() {
++            if (down)
++              (void)ds41_v41_gemv_experts_grouped(
++                  t.type, dw, nullptr, nullptr, 0.0f, expert_bytes, d_plan,
++                  slots, rows, dx, K, 1, d_out, M, K);
++            else
++              (void)ds41_v41_gemv_experts_grouped(
++                  t.type, dw, dw, droute, 10.0f, expert_bytes, d_plan, slots,
++                  rows, dx, K, 6, d_out, M, K);
++          };
++          for (int i = 0; i < 4; ++i)
++            grouped();
++          (void)hipDeviceSynchronize();
++          /* Minimum of five batches: the GPU clock drifts across a run, and a
++           * mean would fold that drift into the comparison. */
++          constexpr int kIters = 4, kBatches = 5;
++          double ms = 1e9;
++          for (int b = 0; b < kBatches; ++b) {
++            (void)hipEventRecord(start, 0);
++            for (int i = 0; i < kIters; ++i)
++              grouped();
++            (void)hipEventRecord(stop, 0);
++            (void)hipEventSynchronize(stop);
++            ms = std::min(ms, Milliseconds(start, stop) / kIters);
++          }
++          const bool exact =
++              BitExact(d_out, d_ref, static_cast<std::size_t>(slots) * M);
++          all_exact = all_exact && exact;
++          const uint32_t distinct =
++              rows == 1 ? 6u : static_cast<uint32_t>(std::min<int>(sets * 6,
++                                                                   kExperts));
++          const double matrices = down ? 1.0 : 2.0;
++          const double bytes = static_cast<double>(distinct) * expert_bytes *
++                               matrices;
++          const double gbps = ms > 0.0 ? bytes / (ms * 1e6) : 0.0;
++          std::printf(
++              "{\"type\":\"%s\",\"shape\":\"%s\",\"m\":%d,\"k\":%d,"
++              "\"rows\":%u,\"cols\":%u,\"sets\":%d,\"distinct\":%u,"
++              "\"exact\":%s,\"ms\":%.4f,\"gbps\":%.1f}\n",
++              t.name, down ? "down" : "gate_up", M, K, rows, rows, sets,
++              distinct, exact ? "true" : "false", ms, gbps);
++        }
++      }
++
++      (void)hipEventDestroy(start);
++      (void)hipEventDestroy(stop);
++      (void)hipFree(dw);
++      (void)hipFree(dx);
++      (void)hipFree(droute);
++      (void)hipFree(d_out);
++      (void)hipFree(d_ref);
++      (void)hipFree(d_plan);
++      (void)hipFree(d_ids);
++    }
++  }
++
++  if (g_failed_allocations)
++    std::printf("{\"note\":\"%d device allocations failed\"}\n",
++                g_failed_allocations);
++  std::printf("{\"all_exact\":%s}\n", all_exact ? "true" : "false");
++  return all_exact ? 0 : 1;
++}
+diff -ruN a/src/runtime/hip/expert_stream/store.cpp b/src/runtime/hip/expert_stream/store.cpp
+--- a/src/runtime/hip/expert_stream/store.cpp	2026-12-17 13:58:54.000000000 +0000
++++ b/src/runtime/hip/expert_stream/store.cpp	2026-12-18 00:30:52.727830711 +0000
+@@ -228,26 +228,17 @@
+ /* Read tasks are at most 1 MiB, cut at kDirectAlign file offsets: a missed
+  * expert's piece spreads over the workers instead of one worker's
+  * single-stream read (3 MB through dm-crypt: 4.2 ms as one read, 2.0 ms as
+- * three). Each worker also waits on its upload, so 32 workers keep the
+- * drive's queue full: a 4.5K-token prefill ran 4% faster than with 16, 48
+- * were slower, and 2 MiB tasks slowed decode's misses. */
++ * three). A demand phase of at most kBurstBytes (seven 18 MiB experts) reads
++ * in kBurstReadBytes tasks instead; larger phases, the seed and prefetch
++ * keep 1 MiB and its fewer uploads. The task builder stops at expert
++ * boundaries so each sub-expert readiness bit can be tagged. BlackRiver
++ * keeps 16 read workers: upstream's 32 workers regressed streamed Native
++ * prefill by ~2x and speculative verification by ~30% on this host. */
+ constexpr uint64_t kReadBytes = 1ull << 20;
+-/* A demand phase of at most kBurstBytes (seven 18 MiB experts) reads in
+- * kBurstReadBytes tasks instead. As a burst's last commands finish the
+- * drive has less and less queued, and with 1 MiB tasks that tail was a
+- * quarter of one expert's read: 7.05 ms against 6.55 ms (the drive alone
+- * needs 5.0-5.3 ms for 18 MiB at 3.4 GiB/s). 512 KiB is what one drive
+- * command carries here, so a phase issues no more commands than with 1 MiB
+- * tasks, which the kernel splits in two. Smaller tasks are faster still
+- * (128 KiB: 5.8 ms) but multiply the commands, and the drive throttles
+- * sooner the more commands it serves: 128 KiB tasks throttled a second
+- * consecutive run's replies to a third of their read speed. The gain fades
+- * with size (two experts 12.3 -> 11.7 ms, four none), so larger phases, the
+- * seed and prefetch keep 1 MiB and its fewer uploads. */
+ constexpr uint64_t kBurstReadBytes = 512ull << 10;
+ constexpr uint64_t kBurstBytes = 128ull << 20;
+ constexpr uint64_t kDirectAlign = 4096;
+-constexpr uint32_t kReadWorkers = 32;
++constexpr uint32_t kReadWorkers = 16;
+ 
+ constexpr uint32_t kNoSlot = std::numeric_limits<uint32_t>::max();
+ /* Eviction candidates kept per size class: the kVictims lowest keep values
+@@ -340,6 +331,17 @@
+   /* Prefetch bookkeeping of the owning job; null for demand reads. */
+   std::atomic<uint64_t>* job_bytes = nullptr;
+   std::atomic<bool>* job_failed = nullptr;
++  /* Demand-phase sub-expert bookkeeping: the expert and piece (piece index
++   * in layout order) this task reads, and the atomics updated when the task's
++   * upload completes. Prefetch jobs tag their tasks too so a phase that
++   * adopts them can track the remaining pieces. */
++  uint32_t demand_expert = kNoSlot;
++  uint8_t demand_piece = 0;
++  std::atomic<uint32_t>* part_remaining = nullptr;
++  std::atomic<uint8_t>* part_ready = nullptr;
++  uint8_t part_bit = 0;
++  std::atomic<uint32_t>* phase_remaining = nullptr;
++  std::atomic<bool>* phase_failed = nullptr;
+ };
+ 
+ /* A recorded router prediction: the ids live in caller-owned pinned memory
+@@ -736,6 +738,17 @@
+           }
+         }
+         const bool ok = device_ok && RunTask(*task, index);
++        if (demand) {
++          if (!ok && task->phase_failed)
++            task->phase_failed->store(true, std::memory_order_release);
++          if (ok && task->part_ready && task->part_remaining &&
++              task->part_remaining->fetch_sub(1, std::memory_order_acq_rel) ==
++                  1)
++            task->part_ready->fetch_or(task->part_bit,
++                                       std::memory_order_release);
++          if (task->phase_remaining)
++            task->phase_remaining->fetch_sub(1, std::memory_order_acq_rel);
++        }
+         std::lock_guard lock(mutex_);
+         if (demand) {
+           // Adopted prefetch tails carry job pointers but belong to the
+@@ -948,6 +961,14 @@
+    * prepare. */
+   bool class_bound = true;
+   std::array<uint8_t*, kReadWorkers> read_buffers{};
++  /* Sub-expert streaming state for the active demand phase. Each read task
++   * carries pointers to these atomics; the first completion decrements its
++   * piece's task count and sets the piece bit in demand_ready[expert]. */
++  std::vector<std::atomic<uint8_t>> demand_ready;
++  std::vector<std::atomic<uint32_t>> demand_remaining;
++  std::atomic<uint32_t> phase_remaining{0};
++  std::atomic<bool> phase_failed{false};
++  uint32_t demand_layer = kNoSlot;
+   std::unique_ptr<ReadPool> readers;
+   uint64_t cache_limit = 0;
+   uint64_t requested_limit = 0;  // Policy::cache_limit_bytes; 0: the grant
+@@ -1238,15 +1259,23 @@
+   uint32_t acquire(uint32_t layer, bool allow_evict,
+                    const std::vector<uint8_t>& hits) {
+     const uint32_t own = layer_class[layer];
+-    if (free_slots[own].empty() && grow_failure[own] != tick && !grow(own))
+-      grow_failure[own] = tick;
+-    // Once the cache stops growing, the smallest larger free slot serves.
++    /* Reuse the smallest free slot of this class or larger before growing:
++     * growing first would buy a new class-sized chunk while a larger slot
++     * already sits free, wasting cache budget (mixed-type builds have
++     * several size classes). */
+     for (uint32_t c = own; c < free_slots.size(); ++c)
+       if (!free_slots[c].empty()) {
+         const uint32_t slot = free_slots[c].back();
+         free_slots[c].pop_back();
+         return slot;
+       }
++    if (grow_failure[own] != tick && !grow(own))
++      grow_failure[own] = tick;
++    if (!free_slots[own].empty()) {
++      const uint32_t slot = free_slots[own].back();
++      free_slots[own].pop_back();
++      return slot;
++    }
+     if (!allow_evict)
+       return kNoSlot;
+     return take_spare_or_evict(layer, hits);
+@@ -1523,6 +1552,15 @@
+                   &store->placed})
+     v->assign(layout.experts, 0);
+   store->direct.assign(layout.experts, nullptr);
++  store->demand_ready =
++      std::vector<std::atomic<uint8_t>>(layout.experts);
++  for (auto& bit : store->demand_ready)
++    bit.store(0, std::memory_order_relaxed);
++  store->demand_remaining =
++      std::vector<std::atomic<uint32_t>>(uint64_t{layout.experts} *
++                                         layout.pieces);
++  for (auto& tasks : store->demand_remaining)
++    tasks.store(0, std::memory_order_relaxed);
+   /* One reopened handle per distinct file, from the caller's handle so it
+    * names the very file the caller opened: unbuffered where the platform
+    * reads that way (Linux), else a handle for concurrent buffered reads
+@@ -2030,30 +2068,32 @@
+   for (uint32_t p = 1; p < n_pieces; ++p)
+     within[p] = within[p - 1] + src[p - 1].bytes;
+   std::vector<ReadTask> tasks;
++  /* Tasks stop at expert boundaries so each (expert, piece) completion can
++   * mark exactly its sub-expert readiness bit. */
++  const auto tag = [&](size_t begin, uint32_t e, uint32_t p) {
++    for (size_t t = begin; t < tasks.size(); ++t) {
++      tasks[t].demand_expert = e;
++      tasks[t].demand_piece = static_cast<uint8_t>(p);
++    }
++  };
+   for (uint32_t i = 0; i < n_pieces; ++i) {
+     const uint32_t p = order[i];
+-    for (uint32_t e = 0; e < n_expert;) {
+-      if (row_of[e] == kNoSlot) {
+-        ++e;
+-        continue;
++    for (uint32_t e = 0; e < n_expert; ++e) {
++      if (row_of[e] != kNoSlot) {
++        const size_t begin = tasks.size();
++        append_projection(
++            store, layer, p, e,
++            store->stage[0][p] + (uint64_t)row_of[e] * src[p].bytes, tasks,
++            unit);
++        tag(begin, e, p);
+       }
+-      const uint32_t first = e++;
+-      uint8_t* dst =
+-          store->stage[0][p] + (uint64_t)row_of[first] * src[p].bytes;
+-      if (platform::FileValid(store->tail_file)) {
+-        append_projection(store, layer, p, first, dst, tasks, unit);
+-        continue;
+-      }
+-      while (e < n_expert && row_of[e] != kNoSlot)
+-        ++e;
+-      append_reads(src[p].file, src[p].direct,
+-                   src[p].offset + (uint64_t)first * src[p].bytes,
+-                   (e - first) * src[p].bytes, dst, tasks, unit);
+-    }
+-    for (uint32_t e = 0; e < n_expert; ++e)
+-      if (base_of[e])
++      if (base_of[e]) {
++        const size_t begin = tasks.size();
+         append_projection(store, layer, p, e, base_of[e] + within[p], tasks,
+                           unit);
++        tag(begin, e, p);
++      }
++    }
+   }
+   return tasks;
+ }
+@@ -2096,10 +2136,15 @@
+   const std::array<uint32_t, kMaxPieces> order = piece_order(store, layer);
+   for (uint32_t i = 0; i < store->n_pieces; ++i) {
+     const uint32_t p = order[i];
++    const size_t begin = tasks.size();
+     append_projection(
+         store, layer, p, e,
+         store->stage[1][p] + (uint64_t)row * store->stage_stride[p], tasks,
+         kReadBytes);
++    for (size_t t = begin; t < tasks.size(); ++t) {
++      tasks[t].demand_expert = e;
++      tasks[t].demand_piece = static_cast<uint8_t>(p);
++    }
+   }
+ }
+ 
+@@ -2586,6 +2631,14 @@
+   /* The hit and miss rows keep their route positions, each array holding -1
+    * for the other's experts, so one launch over either array leaves exactly
+    * the other launch's rows to fill. */
++  std::vector<uint8_t> resident(n_expert);
++  uint64_t miss_bytes = 0;
++  for (uint32_t e = 0; e < n_expert; ++e) {
++    resident[e] = missing[e] ? 0 : 1;
++    if (missing[e])
++      for (uint32_t p = 0; p < n_pieces; ++p)
++        miss_bytes += src[p].bytes;
++  }
+   Overlap info{};
+   info.layer = layer;
+   info.rows = static_cast<uint32_t>(n_routes);
+@@ -2596,6 +2649,10 @@
+   for (size_t i = 0; i < ids.size(); ++i)
+     miss_rows += ids[i] >= 0 && missing[ids[i]];
+   info.miss_rows = miss_rows;
++  info.routes_host = ids.data();
++  info.expert_hit = resident.data();
++  info.n_tokens = n_tokens;
++  info.miss_bytes = miss_bytes;
+   if (n_routes <= store->split_rows) {
+     /* Only a batch with both hits and misses splits its launches; any other
+      * batch keeps one pass over the routes, so its rows are not uploaded. */
+@@ -2624,6 +2681,7 @@
+     uint64_t demand_bytes = 0;
+     for (const ReadTask& task : tasks)
+       demand_bytes += task.bytes;
++    std::vector<std::pair<uint32_t, uint8_t>> ready_at_start;
+     if (adopted) {
+       /* Adopt only the experts this batch routes: waiting for a wrong
+        * prediction would cost the phase its whole read. Tasks the workers
+@@ -2632,13 +2690,55 @@
+       for (uint32_t e : adopted->experts) {
+         if (!missing[e])
+           continue;
+-        const uint32_t end = adopted->task_begin[e] + adopted->task_count[e];
+-        for (uint32_t i = std::max(adopted->task_begin[e], taken); i < end; ++i)
+-          tasks.push_back(adopted->tasks[i]);
++        const uint32_t begin = adopted->task_begin[e];
++        const uint32_t end = begin + adopted->task_count[e];
++        std::array<bool, kMaxPieces> pending{};
++        for (uint32_t i = std::max(begin, taken); i < end; ++i) {
++          const ReadTask& task = adopted->tasks[i];
++          if (task.demand_expert == e && task.demand_piece < kMaxPieces)
++            pending[task.demand_piece] = true;
++          tasks.push_back(task);
++        }
++        for (uint32_t i = begin; i < std::min(begin + taken, end); ++i) {
++          const ReadTask& task = adopted->tasks[i];
++          if (task.demand_expert == e && task.demand_piece < kMaxPieces &&
++              !pending[task.demand_piece])
++            ready_at_start.emplace_back(e, task.demand_piece);
++        }
+       }
+     }
+-    if (!store->readers->RunPhase(next_window, tasks, overlap, overlap_context,
+-                                  info)) {
++    /* Sub-expert readiness of this phase: every read task carries pointers
++     * to its (expert, piece) counter and to the phase completion counter. */
++    for (auto& bit : store->demand_ready)
++      bit.store(0, std::memory_order_relaxed);
++    for (auto& count : store->demand_remaining)
++      count.store(0, std::memory_order_relaxed);
++    for (const auto& [e, p] : ready_at_start)
++      store->demand_ready[e].fetch_or(static_cast<uint8_t>(1u << p),
++                                      std::memory_order_release);
++    for (ReadTask& task : tasks) {
++      if (task.demand_expert < n_expert &&
++          task.demand_piece < n_pieces) {
++        const uint32_t e = task.demand_expert;
++        const uint32_t p = task.demand_piece;
++        auto& remaining =
++            store->demand_remaining[(uint64_t)e * n_pieces + p];
++        remaining.fetch_add(1, std::memory_order_relaxed);
++        task.part_remaining = &remaining;
++        task.part_ready = &store->demand_ready[e];
++        task.part_bit = static_cast<uint8_t>(1u << p);
++      }
++      task.phase_remaining = &store->phase_remaining;
++      task.phase_failed = &store->phase_failed;
++    }
++    store->phase_remaining.store(static_cast<uint32_t>(tasks.size()),
++                                 std::memory_order_release);
++    store->phase_failed.store(false, std::memory_order_release);
++    store->demand_layer = layer;
++    const bool phase_ok = store->readers->RunPhase(
++        next_window, tasks, overlap, overlap_context, info);
++    store->demand_layer = kNoSlot;
++    if (!phase_ok) {
+       gufo::server::Logger::LogFormatted(
+           gufo::server::LogLevel::kError, tag,
+           "failed to stage experts or run overlapped work");
+@@ -2784,6 +2884,36 @@
+                  overlap_context, routes_ready, stream);
+ }
+ 
++bool Store::PartsReady(uint32_t layer, uint32_t expert, uint32_t mask) const {
++  const Impl* store = impl_.get();
++  if (store->demand_layer != layer || expert >= store->n_expert ||
++      mask >= (1u << store->n_pieces))
++    return false;
++  const uint32_t have =
++      store->demand_ready[expert].load(std::memory_order_acquire);
++  return (have & mask) == mask;
++}
++
++bool Store::DemandDone() const {
++  return impl_->phase_remaining.load(std::memory_order_acquire) == 0;
++}
++
++bool Store::DemandFailed() const {
++  return impl_->phase_failed.load(std::memory_order_acquire);
++}
++
++float Store::ResidentFraction() const {
++  const Impl* store = impl_.get();
++  const uint64_t total = (uint64_t)store->n_layer * store->n_expert;
++  if (!total)
++    return 1.0f;
++  uint64_t resident = 0;
++  for (uint32_t l = 0; l < store->n_layer; ++l)
++    for (uint32_t e = 0; e < store->n_expert; ++e)
++      resident += store->entry(l, e).slot != kNoSlot;
++  return (float)resident / (float)total;
++}
++
+ bool Store::Prefetch(uint32_t layer, const int32_t* experts, uint32_t count,
+                      bool wide) {
+   return prefetch(impl_.get(), layer, experts, count, wide);
+diff -ruN a/src/runtime/hip/expert_stream/store.hpp b/src/runtime/hip/expert_stream/store.hpp
+--- a/src/runtime/hip/expert_stream/store.hpp	2026-12-17 13:58:54.000000000 +0000
++++ b/src/runtime/hip/expert_stream/store.hpp	2026-12-17 22:57:28.791626060 +0000
+@@ -149,6 +149,13 @@
+                                       // hits and misses within the split size
+   const int32_t* miss_ids = nullptr;  // as hit_ids
+   const void* const* table = nullptr;  // [pieces] device tables
++  /* The route ids on the host for the duration of this Prepare call, and the
++   * resident-expert flags [experts] before admission. Sub-expert streaming
++   * uses them to launch gate/up and down rows as each piece lands. */
++  const int32_t* routes_host = nullptr;
++  const uint8_t* expert_hit = nullptr;
++  uint32_t n_tokens = 0;
++  uint64_t miss_bytes = 0;  // total bytes of this layer's missing experts
+ };
+ 
+ class Store {
+@@ -223,6 +230,20 @@
+                void* overlap_context = nullptr,
+                hipEvent_t routes_ready = nullptr, hipStream_t stream = nullptr);
+ 
++  /* Sub-expert streaming: true when the current demand phase has completed
++   * the pieces in `mask` (bit p = piece p) for `expert` of `layer`. Only
++   * valid inside a Prepare overlap callback for that layer; resident experts
++   * are reported ready by the caller's hit table instead. */
++  bool PartsReady(uint32_t layer, uint32_t expert, uint32_t mask) const;
++  /* True once every read task of the current demand phase has completed
++   * (successfully or not); DemandFailed reports a failed read. Valid inside
++   * the overlap callback. */
++  bool DemandDone() const;
++  bool DemandFailed() const;
++  /* Fraction of (layer, expert) pairs resident in the cache right now, for
++   * callers that adapt verification depth to expected target misses. */
++  float ResidentFraction() const;
++
+   /* Queue a background read of the given uncached experts of `layer` into
+    * the stage set the layer's next Prepare consumes, without displacing
+    * anything. The reads run only while no demand phase does; the next
+diff -ruN a/tests/runtime/hip/expert_stream_test.cpp b/tests/runtime/hip/expert_stream_test.cpp
+--- a/tests/runtime/hip/expert_stream_test.cpp	2026-12-17 13:58:54.000000000 +0000
++++ b/tests/runtime/hip/expert_stream_test.cpp	2026-12-17 22:57:28.798166212 +0000
+@@ -873,6 +873,140 @@
+                store->GetStats().cache_bytes / 1048576.0);
+ }
+ 
++
++// Sub-expert readiness: inside the overlap callback each finished read task
++// marks its piece ready and the phase counter ends at zero; wrong-layer and
++// out-of-range masks report false.
++struct SubReadyContext {
++  Store* store = nullptr;
++  uint32_t layer = 0;
++  std::vector<int32_t> experts;
++  bool ok = false;
++};
++
++bool SubReadyOverlap(void* data, const Overlap* info) {
++  SubReadyContext& c = *static_cast<SubReadyContext*>(data);
++  if (!info || !info->routes_host || !info->expert_hit || !info->table ||
++      info->n_tokens == 0)
++    return false;
++  for (uint32_t i = 0; i < info->rows; ++i) {
++    const int32_t id = info->routes_host[i];
++    if (id < 0)
++      continue;
++    if (info->expert_hit[id] != 0)
++      return false;  // cold cache: nothing was resident before admission
++    if (std::find(c.experts.begin(), c.experts.end(), id) == c.experts.end())
++      c.experts.push_back(id);
++  }
++  const auto deadline = std::chrono::steady_clock::now() +
++                        std::chrono::seconds(10);
++  while (!c.store->DemandDone()) {
++    if (std::chrono::steady_clock::now() > deadline)
++      return false;
++    std::this_thread::yield();
++  }
++  if (c.store->DemandFailed())
++    return false;
++  for (int32_t e : c.experts) {
++    if (!c.store->PartsReady(c.layer, static_cast<uint32_t>(e), 0x7))
++      return false;
++    if (c.store->PartsReady((c.layer + 1) % 2, static_cast<uint32_t>(e),
++                            0x1))
++      return false;
++    if (c.store->PartsReady(c.layer, static_cast<uint32_t>(e), 0x8))
++      return false;
++  }
++  c.ok = true;
++  return true;
++}
++
++void SubExpertReadiness(int32_t* routes) {
++  Model m(8, 2, {{512, 512, 256}, {512, 512, 256}});
++  Check(m.ok, "sub-expert fixture");
++  if (!m.ok)
++    return;
++  Policy policy;
++  policy.log_tag = "expert_stream_test";
++  auto store = Store::Create(m.layout, policy);
++  Check(store != nullptr, "sub-expert create");
++  if (!store)
++    return;
++  Runner run{m, *store, routes};
++  SubReadyContext ctx;
++  ctx.store = store.get();
++  ctx.layer = 0;
++  Check(run.Run(0, {0, 1, 2, 0}, SubReadyOverlap, &ctx) && ctx.ok,
++        "sub-expert pieces become ready and demand completes");
++  Check(ctx.experts.size() == 3, "sub-expert routed expert set");
++  Check(store->ResidentFraction() == 0.0f,
++        "no cache before Fit means zero resident fraction");
++  Check(store->Fit(kAmpleGrant), "sub-expert fit");
++  Check(store->ResidentFraction() > 0.0f, "fit seeds residents");
++  Check(store->Release(UINT64_MAX) > 0, "sub-expert release");
++  Check(store->ResidentFraction() == 0.0f, "release empties residents");
++}
++
++// Prefetch is target-window isolated, cancellable by Release, and never
++// replaces the demand path: a cancelled job is charged as dropped and the
++// next prepare reads its experts through the demand stage.
++void PrefetchCancelAndIsolation(int32_t* routes) {
++  Model m(4, 2, {{1024, 512}, {1024, 512}, {1024, 512}});
++  Check(m.ok, "prefetch-cancel fixture");
++  if (!m.ok)
++    return;
++  Policy policy;
++  policy.log_tag = "expert_stream_test";
++  auto store = Store::Create(m.layout, policy);
++  Check(store != nullptr, "prefetch-cancel create");
++  if (!store)
++    return;
++  Check(store->Fit(kAmpleGrant), "prefetch-cancel fit");
++  Check(store->Release(UINT64_MAX) > 0, "prefetch-cancel empty cache");
++  Runner run{m, *store, routes};
++  Check(run.Run(0, {0, 1}), "prefetch-cancel layer 0");
++  store->Expect(2);
++  const int32_t one[] = {2};
++  Check(!store->Prefetch(1, one, 1),
++        "prefetch for a non-target layer is refused");
++  Check(store->Prefetch(2, one, 1) && WaitForPrefetch(*store),
++        "prefetch for the target layer is accepted");
++  const auto before = store->GetStats();
++  Check(store->Release(1) == 0, "release cancels a queued prefetch");
++  Check(run.Run(2, {2, 3}), "demand read after prefetch cancellation");
++  const auto after = store->GetStats();
++  Check(after.prefetch_dropped_bytes > before.prefetch_dropped_bytes,
++        "cancelled prefetch bytes count as dropped");
++  Check(after.prefetch_bytes == before.prefetch_bytes,
++        "cancelled prefetch is never consumed");
++}
++
++// A smaller class reuses a free larger-class slot instead of growing a new
++// chunk and wasting the remaining cache budget.
++void CacheReusesLargerSlot(int32_t* routes) {
++  Model m(1, 1, {{1024, 512}, {512, 256}});
++  Check(m.ok, "slot-reuse fixture");
++  if (!m.ok)
++    return;
++  Policy policy;
++  policy.cache_limit_bytes = 2 * 1536;
++  policy.log_tag = "expert_stream_test";
++  policy.ranking_source = "test ranking";
++  policy.ranking = {{0, 0, 2}};
++  auto store = Store::Create(m.layout, policy);
++  Check(store != nullptr, "slot-reuse create");
++  if (!store)
++    return;
++  Check(store->Fit(kAmpleGrant), "slot-reuse fit");
++  Check(store->GetStats().cache_bytes == 2 * 1536,
++        "slot-reuse cache budget exactly used");
++  Check(store->ResidentFraction() == 1.0f,
++        "slot-reuse seeds both classes");
++  Runner run{m, *store, routes};
++  Check(run.Run(0, {0}) && run.Run(1, {0}), "slot-reuse reads back");
++  Check(store->GetStats().hits == 2 && store->GetStats().uses == 2,
++        "slot-reuse both experts hit");
++}
++
+ int main() {
+   int devices = 0;
+   if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
+@@ -894,6 +1028,9 @@
+   FailedRegrowthBacksOff(routes);
+   NewClassWaitsForBackOff();
+   LargeChunksReadBack(routes);
++  SubExpertReadiness(routes);
++  PrefetchCancelAndIsolation(routes);
++  CacheReusesLargerSlot(routes);
+   InvalidLayouts();
+   (void)hipFree(routes);
+   return ok ? 0 : 1;

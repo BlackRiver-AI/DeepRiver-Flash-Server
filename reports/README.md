@@ -2,10 +2,11 @@
 
 This directory holds the engineering record for the BlackRiver contribution to
 the DeepRiver Flash Server. The inference engine itself is **upstream Gufo
-0.42.0** at commit `adb90a3618869d27ec94d10908324d899527f7b2` (MIT,
-<https://github.com/gufo-org/gufo>). Every optimisation described here is a
-change in the BlackRiver patch series `patches/0001..0006` applied to that
-engine, plus the BlackRiver launcher, preflight, budget and benchmark tooling.
+0.43.0** at commit `b4ffa663343bc76d565d554a91a4985e8fe005e7` (MIT,
+<https://github.com/gufo-org/gufo>). Reports 0001–0027 are the historical v0.1–v0.4
+record (their patch numbers refer to the v0.4 series); the current v0.5
+BlackRiver series is `patches/0001..0004` on Gufo 0.43.0, plus the BlackRiver
+launcher, preflight, budget and benchmark tooling.
 No kernel, layer or sampler in this project is a BlackRiver reimplementation of
 Gufo: the reports describe the smallest edits that made the pinned 1214
 checkpoint work on this machine and removed measured stalls.
@@ -13,7 +14,7 @@ checkpoint work on this machine and removed measured stalls.
 Engine version string as built:
 
 ```
-gufo version 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)
+gufo version 0.43.0-deepriver (b4ffa663343bc76d565d554a91a4985e8fe005e7)
 ```
 
 ## Index
@@ -33,7 +34,8 @@ gufo version 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)
 | [Negative results](negative-results.md) | — | — | rejected experiments | FP32 widening of the drafter, the first single-stride BF16 kernel, `PREFILL_BATCH=4096` as a prefill speedup, and several imported techniques |
 | [0025 — Campaign IV handoff](0025-campaign-iv-handoff.md) | `f3583f9` | `patches/0025-native-streaming-mxfp8-dspark.patch` | landed on v0.4-dev | MXFP8 dense matrix-core type 43, sub-expert streaming waves, deterministic lookahead, adaptive DSpark depth, cache slot reuse; native N=4/8 batch equals serial bit-for-bit |
 | [0026 — Campaign V zero-1-bit Turbo handoff](0026-zero1bit-turbo-handoff.md) | `499cc81` | `patches/0026-fast-mxfp8-gemv-and-adaptive-turbo.patch` | measured, Turbo experimental | legacy Turbo archived/deleted after hardlink check; zero-1-bit 139.91 GiB Turbo rebuilt with activation imatrix; PPL 8.556 vs Native 7.763 / Flash 8.307; code 23.3 tok/s vs Flash 30.8 / Native 10.4 at ~92 GiB caches; 30–40 target not reached |
-| [0027 — Wave readiness race handoff](0027-wave-readiness-race-handoff.md) | v0.4.1 | `patches/0027-fix-wave-readiness-race.patch` | released | rescans piece readiness after `DemandDone()` so a piece published between scan and completion check cannot fail a finished wave phase; reproduced at 60 GB cache then 24/24 stress requests passed |
+| [0027 — Wave readiness race handoff](0027-wave-readiness-race-handoff.md) | v0.4.1 | `patches/0027-fix-wave-readiness-race.patch` | historical v0.4.1 | rescans piece readiness after `DemandDone()` so a piece published between scan and completion check cannot fail a finished wave phase; reproduced at 60 GB cache then 24/24 stress requests passed |
+| [0028 — v0.5 Gufo 0.43.0 migration](0028-v05-gufo-043-migration.md) | v0.5.0 | `patches/0001..0004` | released | rebases all BlackRiver features onto upstream Gufo 0.43.0, retires custom LoRA for request-scoped upstream LoRA, fixes native BF16 dequant/32-worker/wide-policy regressions, updates memory planner, validates long context through 1M and benchmarks Flash/Native/Turbo |
 
 ## Conventions used in every report
 
@@ -81,7 +83,7 @@ gufo version 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)
 These reports cover the text path end to end, the DSpark drafter, the Engram
 side table and the vision sidecar's residency. They do not claim:
 
-- retrieval quality from the 1M-token context beyond 32K tokens (not measured);
+- general long-context quality from the 1M-token context (v0.5 records single-fact needle retrieval at 32K–1M in report 0028; other depths/tasks are not claimed);
 - distributional equivalence of *sampled* decoding under speculation (not
   proven; greedy is byte-identical);
 - a time breakdown inside individual HIP kernels (not measured; the engine

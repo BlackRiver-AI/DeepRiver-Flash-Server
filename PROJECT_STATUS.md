@@ -1,7 +1,7 @@
 # Project status
 
 - **Repository:** <https://github.com/BlackRiver-AI/DeepRiver-Flash-Server>
-- **Release:** <https://github.com/BlackRiver-AI/DeepRiver-Flash-Server/releases/tag/v0.4.1>
+- **Release:** <https://github.com/BlackRiver-AI/DeepRiver-Flash-Server/releases/tag/v0.5.0>
 - **Issues:** <https://github.com/BlackRiver-AI/DeepRiver-Flash-Server/issues>
 
 Always-current summary. Measurements are from the reference machine; unmeasured
@@ -9,28 +9,36 @@ items say so. Nothing here is a promise.
 
 ## Versions and commits
 
-- **Current stable:** v0.4.1 (`v0.4.1`, branch `main`), 2026-12-17, the v0.4.0
-  feature set plus the patch 0027 sub-expert wave readiness race fix. Includes
-  Native/Native-Uncensored profiles, compact DSpark, streaming/adaptive-DSpark
-  changes, MXFP8 matrix cores and the experimental zero-1-bit Turbo build.
-- **Development:** `v0.4-dev` (public branch kept open for independent review
-  after v0.4.1). See `docs/NATIVE.md`, `docs/STREAMING.md`, `docs/TURBO.md`,
-  `reports/0025-campaign-iv-handoff.md`, `reports/0026-zero1bit-turbo-handoff.md`,
-  `reports/0027-wave-readiness-race-handoff.md` and the changelog.
-- **Previous releases:** v0.4.0 (`v0.4.0`), v0.3.2 (`v0.3.2`), v0.2.0 (`v0.2.0`) and v0.1.0 (`v0.1.0`), preserved as rollback targets.
-- **Development branch:** `v0.4-dev` (kept public for independent review; v0.4.1 released from it on `main`); feature branches remain as archived history.
+- **Current stable:** v0.5.0 (`v0.5.0`, branch `main`), 2026-12-18: upstream
+  Gufo 0.43.0 (`b4ffa663343bc76d565d554a91a4985e8fe005e7`) plus the four-patch
+  BlackRiver series `patches/0001`–`0004`. Retires the custom LoRA runtime in
+  favour of upstream request-scoped LoRA, adopts upstream 16K partial-mapped
+  wide prefill/burst expert reads and pinned V4.1 templates, and preserves the
+  native MXFP4/MXFP8 backbone, external MXFP8 Engram, shard discovery,
+  streaming waves/readiness fix, deterministic lookahead, adaptive DSpark,
+  Engram I/O stats, activation imatrix, memory planner updates and Turbo
+  tooling. All 384 experts and existing checkpoints are untouched.
+- **Development:** `v0.5-dev` (public branch; v0.5.0 released from it on
+  `main`). See `reports/0028-v05-gufo-043-migration.md` for the decision record,
+  bugs fixed (native BF16 dequant restore, 16-worker store revert, always-on
+  wide policy), LoRA validation, long-context results (up to 1M) and
+  benchmarks.
+- **Previous releases:** v0.4.1 (`v0.4.1`), v0.4.0 (`v0.4.0`), v0.3.2
+  (`v0.3.2`), v0.2.0 (`v0.2.0`) and v0.1.0 (`v0.1.0`), preserved as rollback
+  targets.
 - **Latest development commit:** run `git log -1`.
-- **Engine:** upstream Gufo 0.42.0, commit
-  `adb90a3618869d27ec94d10908324d899527f7b2`, plus patches 0001-0027.
-  `bin/gufo --version` reports `gufo version 0.42.0-deepriver
-  (adb90a3618869d27ec94d10908324d899527f7b2)`.
+- **Engine:** upstream Gufo 0.43.0, commit
+  `b4ffa663343bc76d565d554a91a4985e8fe005e7`, plus patches 0001-0004.
+  `bin/gufo --version` reports `gufo version 0.43.0-deepriver
+  (b4ffa663343bc76d565d554a91a4985e8fe005e7)`.
 - **Model profiles:** eight standard Workspace-visible profiles (`flash`,
   `flash-uncensored`, `high`, `high-uncensored`, `native-256k`, `native-1m`,
   `native-uncensored-256k`, `native-uncensored-1m`), legacy CLI profiles
   `native`/`native-uncensored`, and the experimental `turbo` profile exposed in
   Workspace 6.13.135 under an explicit Experimental group and warning. The
-  installed Workspace reads serverRelease 0.4.1 dynamically from this
-  repository's changelog.
+  installed Workspace reads serverRelease 0.5.0 dynamically from this
+  repository's changelog; it delegates launches to `start.sh --profile`, which
+  now passes `--lora` for uncensored profiles.
 - **Served model names:** the selected profile plus
   `blackriver-deepriver-flash-1214` as an alias.
 
@@ -78,7 +86,7 @@ The complete protocol is in `docs/BENCHMARKING.md`; the raw JSON records are in
 
 ## Architecture in five lines
 
-1. Upstream Gufo 0.42.0 at a pinned commit, patched by the 0001-0027 series;
+1. Upstream Gufo 0.43.0 at a pinned commit, patched by the 0001–0004 series;
    the inference engine is not reimplemented here, while the custom brquant
    quantizer and streaming/adaptive-DSpark policy edits live in `patches/` and
    `tools/turbo/`.
@@ -87,12 +95,39 @@ The complete protocol is in `docs/BENCHMARKING.md`; the raw JSON records are in
 3. The 103.00 GiB IQ4_NL Engram table lives on the SSD and is read by 4-gram
    rows; it is never resident.
 4. Routed experts stream from NVMe through a bounded GPU-accessible cache
-   (production resolved caches ~88-98 GiB depending on backbone/context) with
-   demand-first reads, sub-expert gate/up waves, deterministic 8 MiB lookahead
-   and cancellable isolated prefetch.
+   (preflight resolves live host/GTT room after reserving dense weights, full
+   KV, wide-prefill scratch, DSpark, vision, Engram row cache and LoRA factors)
+   with demand-first reads, sub-expert gate/up waves, deterministic 8 MiB
+   lookahead and 16-worker burst reads.
 5. One HTTP process serves OpenAI and Anthropic APIs on loopback with one
    session, 1,048,576-token native context, optional DSpark and optional BF16
    vision.
+
+## V0.5 Gufo 0.43.0 migration campaign (2026-12-18)
+
+- **Engine:** upstream Gufo 0.43.0 (`b4ffa66`) + four BlackRiver patches;
+  clean apply/build/tests/publication gate pass; binary
+  `gufo version 0.43.0-deepriver (b4ffa66...)`.
+- **Migration fixes:** restored native BF16 embedding/head dequant; kept
+  16 read workers after upstream 32 regressed streamed Native prefill ~2x and
+  speculative verification ~30%; kept wide prefill always-on for prompts that
+  want it (Flash 4K 527 -> 696 tok/s vs upstream gate); planner reserves
+  256 MiB EngramRowCache, 9.5 GiB 16K wide scratch and F16 LoRA factors;
+  `start.sh` translates uncensored profiles to `--lora`.
+- **Request-scoped LoRA:** validated on Native (two IDs, scales 0/0.5/1,
+  subsets/combined, streaming, cache isolation, concurrency, 400 validation).
+- **Features:** Flash 10/10, Native+LoRA 10/10; Turbo 9/10 (tool-format
+  failure on the experimental zero-1-bit quantization).
+- **Long context (Native):** needle retrieval 32K 3/3, 64K 3/3, 128K 1/1
+  (130,273 tokens, 137.9 s = 944 tok/s), 256K 1/1 (260,529 tokens, 297.2 s =
+  876.5 tok/s), 1M `**1/1** (1,042,076 tokens, TTFT 1,653.9 s = 630.1 tok/s, 1,656.3 s total, answer found)`. Disk restore 31,830/31,833 tokens in
+  5.65 s after restart. 4-turn 32K agent: live cache reuse 31,857–31,963
+  tokens, decode 0.91–1.49 tok/s after long prefill on Native.
+- **Performance (v0.5 vs v0.4.1 re-measured, same host/flags/85 GiB cache):**
+  `Flash code 32.38 / prose 23.37 / reasoning 36.13 / ocean 30.93 / agent 16.4 / prefill 378 cold (767.5 warm); Native 10.74 / 5.98 / 7.58 / 5.64 / 4.14 / 258.7; Turbo 25.61 / 14.49 / 17.60 / 15.44 / 10.44 / 534.4 tok/s. v0.4.0 published code baselines: Flash 30.82 / Native 10.42 / Turbo 23.25. Production preflight caches: 73.76 GiB maximum (Flash 1M), 63.01 GiB workspace (flash-uncensored 1M), 64.80 GiB workspace (native-256k), 67.78 GiB workspace (high-uncensored 1M).`.
+- **Profiles/Workspace:** all 8 standard + experimental Turbo profiles remain
+  available; start.sh/preflight integration verified; Workspace 6.13.135
+  contract preserved without closing the open app or cloudflared tunnel.
 
 ## V0.4 native-precision campaign
 

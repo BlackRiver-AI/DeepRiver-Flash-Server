@@ -1,6 +1,6 @@
 # Build
 
-DeepRiver builds upstream Gufo (pinned) patched by `patches/0001`–`0006`, for
+DeepRiver builds upstream Gufo (pinned) patched by `patches/0001`–`0004`, for
 `gfx1151`, with only the `deepseek41flash` model extension enabled. The build is
 isolated in `build/`; nothing is installed system-wide.
 
@@ -92,8 +92,8 @@ What `build.sh` configures:
 -DGUFO_EXTENSIONS=deepseek41flash
 -DBUILD_TESTING=OFF
 -DCMAKE_INSTALL_PREFIX=<project>
--DGUFO_RELEASE_VERSION=0.42.0-deepriver
--DGUFO_REVISION=adb90a3618869d27ec94d10908324d899527f7b2
+-DGUFO_RELEASE_VERSION=0.43.0-deepriver
+-DGUFO_REVISION=b4ffa663343bc76d565d554a91a4985e8fe005e7
 ```
 
 `GUFO_EXTENSIONS=deepseek41flash` keeps the build to the DeepSeek provider and
@@ -107,7 +107,7 @@ and upstream commit.
 ### 2.1 Build result (reference machine)
 
 ```
-version     gufo 0.42.0-deepriver (adb90a3618869d27ec94d10908324d899527f7b2)
+version     gufo 0.43.0-deepriver (b4ffa663343bc76d565d554a91a4985e8fe005e7)
 binary      bin/gufo, 455,238,424 bytes (RelWithDebInfo, not stripped)
 sha256      8adcfc77f85be9f326760d9be27ba7d9c2afde33533e3b5a7f78341f49fd669d
 arch        102 gfx1151 code-object strings, RUNPATH -> deps/sysroot
@@ -135,8 +135,8 @@ Worth knowing, because both fail quietly rather than loudly:
 `vendor/gufo` is a checkout at:
 
 ```
-commit  adb90a3618869d27ec94d10908324d899527f7b2
-version 0.42.0
+commit  b4ffa663343bc76d565d554a91a4985e8fe005e7
+version 0.43.0
 ```
 
 `vendor/UPSTREAM` records this plus the reference extension

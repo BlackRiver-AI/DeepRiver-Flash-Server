@@ -1,22 +1,27 @@
 # Architecture
 
 BlackRiver DeepRiver Flash Server is a product layer around a patched Gufo
-engine. The engine is upstream Gufo 0.42.0 at commit
-`adb90a3618869d27ec94d10908324d899527f7b2` (MIT), modified by
-`patches/0001`–`0027`. DeepRiver wrote none of the HIP kernels, the decoder,
+engine. The engine is upstream Gufo 0.43.0 at commit
+`b4ffa663343bc76d565d554a91a4985e8fe005e7` (MIT), modified by
+`patches/0001`–`0004`. DeepRiver wrote none of the HIP kernels, the decoder,
 the MoE path, the attention path, the Engram kernels, the vision tower or the
 DSpark algorithm; those are upstream. See
 [THIRD_PARTY.md](THIRD_PARTY.md) and the attribution section of
 [OPTIMIZATIONS.md](OPTIMIZATIONS.md).
 
-The parts DeepRiver does own are the shard-layout discovery (patch 0001), the
-grouped BF16 drafter projection (0002), the wide-prefill retention and prewarm
-(0003), the BF16 Markov quantiser (0004), Engram I/O instrumentation (0005),
-lazy vision upload (0006), the v0.4 series (0007–0027: LoRA runtime, external
-MXFP8 Engram, native MXFP4/MXFP8 decode and wide prefill, MXFP8 indexer/dense
-matrix cores, branchless E2M1, sub-expert streaming waves, deterministic
-lookahead, adaptive DSpark), and everything outside `build/src/`: `start.sh`,
-`stop.sh`, `tools/`, `bench/`, `benchmarks/`.
+The parts DeepRiver does own on the v0.5 base are a four-patch series:
+`0001` adds MXFP8 dense GEMV, the MXFP8 matrix-core path, the MXFP8 indexer
+and the top1-top2 logit-margin kernel; `0002` adds content-based external
+Engram/shard discovery, the F32-router switch and the store readiness API;
+`0003` adds sub-expert streaming waves, deterministic 8 MiB lookahead, Engram
+I/O stats, activation-imatrix capture, MXFP8 dispatch and the 16-worker
+burst-read store; `0004` adds the BF16 drafter projection and Markov path,
+adaptive DSpark depth/margin/residency, external Engram SHA-256 cache
+identity, lazy vision upload and BlackRiver's wide-prefill policy. Everything
+outside `build/src/` (`start.sh`, `stop.sh`, `tools/`, `bench/`, `benchmarks/`)
+is also DeepRiver's. Upstream v0.43.0 supplies request-scoped LoRA, the
+16K-row partial-mapped wide prefill, tokenizer v2/template releases, burst
+reads and the base kernels.
 
 ---
 
@@ -26,7 +31,7 @@ lookahead, adaptive DSpark), and everything outside `build/src/`: `start.sh`,
 start.sh / stop.sh                 operator entry points; no model work
         |
         v
-bin/gufo  (upstream 0.42.0-deepriver)
+bin/gufo  (upstream 0.43.0-deepriver)
  |
  +-- serving/api            HTTP transport, route table, OpenAI/Anthropic
  |                          handlers, streaming SSE encoders
@@ -113,8 +118,8 @@ differs (`ChatStream::emit_text_delta`, `gufo_chat_stream_tool_delta`,
 | `src/serving/text/text_generation_scheduler.cpp` | request admission, one GPU batch at a time, cache lookup, cancellation, metrics | `TextGenerationScheduler`, `Request::Wait`, `WriteGenerationTrace` |
 | `src/serving/text/text_model_runner.cpp` | bridges the scheduler to the model runner; leases, prefill offsets, snapshot save/restore | `TextModelRunner`, `lease->cached_tokens()` |
 | `src/serving/text/component_text_cache.cpp` | RAM/disk component prompt cache: capture, restore, compatibility, eviction | `ComponentTextCache`, `Lease::cached_tokens` |
-| `src/models/deepseek41flash/runner.cpp` | 1214 runner: tokenization, vision prompt assembly, prefill policy, wide-prefill ownership, expert-cache claim | `DeepSeekTextRunner::Prefill`, `PrepareImagePrompt`, `WidePrefill::Acquire`, `WidePrefill::Prewarm`, `ResourceClaim` |
-| `runtime/v41_decode.cpp` | 40-layer decoder graph: attention, MoE, hyper-connections, Engram lookup, KV store, wide rows | `eval_rows`, `make_activations`, `prepare_wide`, `ds41_decoder_map_wide`, `ds41_decoder_release_wide`, `EngramPool::Submit` |
+| `src/models/deepseek41flash/runner.cpp` | 1214 runner: tokenization, vision prompt assembly, prefill policy, wide-prefill ownership, expert-cache claim | `DeepSeekTextRunner::Prefill`, `PrepareImagePrompt`, `WidePrefill::Acquire`, `WidePrefill::End`, `ResourceClaim` |
+| `runtime/v41_decode.cpp` | 40-layer decoder graph: attention, MoE, hyper-connections, Engram lookup, KV store, wide rows | `eval_rows`, `make_activations`, `ds41_decoder_map_wide`, `ds41_decoder_release_wide`, `EngramPool::Submit` |
 | `runtime/v41_dspark.cpp` | three-stage drafter, 128-row KV ring per stage, injection, draft batches, Markov rerank | `ds41_dspark_draft`, `ds41_dspark_draft_batch`, `ds41_dspark_inject_batch`, `moe`, `attention` |
 | `runtime/expert_store.cpp` | routed-expert store wiring for this checkpoint: layout, ranking, headroom | `ds41_expert_store_fit_available`, `ds41_expert_store_prefetch` |
 | `runtime/shard_layout.cpp` | **DeepRiver**: content-based Engram shard discovery | `deepriver::DiscoverLayout`, `ScanShard` |
@@ -183,8 +188,10 @@ requantised. The cache is a GPU-accessible buffer owned by
 Sizing: `Fit(grant_bytes)` is called after the sessions, the prompt-cache
 backing and the wide rows exist, with a grant computed by the launcher's
 planner and re-checked by the engine (`TextRunnerExpertCacheClaim`, headroom
-`kExpertHeadroomBytes` = 2 GiB). The measured configuration resolved
-95,907,853,231 B (89.3 GiB).
+`kExpertHeadroomBytes` = 2 GiB). The historical v0.2 configuration resolved
+95,907,853,231 B (89.3 GiB); v0.5 preflight reserves wide-prefill scratch,
+Engram row cache and adapter factors before resolving the live cache (see
+`reports/0028-v05-gufo-043-migration.md`).
 
 Seeding: `Fit` reads `Policy::ranking` into the room left, while more than
 `live_floor_bytes` stay available. The ranking comes from
@@ -217,7 +224,7 @@ and that it routes at least `max(4, tokens/32)` times; batches of at least
 or a wide acquire needs room) and `Restore()` lets the cache grow back.
 `FloorBytes()` is the free-memory floor the cache respects.
 
-**Sub-expert streaming (patch 0025).** Every read task carries its
+**Sub-expert streaming (patch 0003).** Every read task carries its
 `(expert, piece)` identity. Completion atomics mark each piece ready and
 decrement a phase counter, exposed through `Store::PartsReady(layer, expert,
 mask)`, `DemandDone()` and `DemandFailed()`. The decoder overlap callback polls
@@ -245,16 +252,17 @@ MXFP8 Engram table is shared with the mixed backbone and never modified.
 `DS41_F32_ROUTERS=1` keeps the checkpoint's F32 routers; `DS41_NATIVE_BACKBONE`
 selects the native path where required.
 
-Kernel paths in patches 0017–0027:
+Kernel paths in v0.5:
 
 * MXFP4 routed-expert decode GEMV (single, grouped, streamed tables) and
-  branchless E2M1; MXFP4 batched prefill (`Format<39>`) on the FP16
-  matrix-core `routed_f16` kernel.
-* MXFP8 dense decode GEMV and the type-43 MXFP8 dense matrix-core path in
-  `ds41_dense_f16` (E4M3 values + E8M0 scales decoded into exact FP16 WMMA
-  weights); MXFP8 indexer path (patch 0022).
-* Native-wide prefill batches (2,048 rows) and the shared `dense_f16` pair
-  projection.
+  batched prefill (`Format<39>`) on the FP16 matrix-core `routed_f16` kernel
+  come from upstream Gufo 0.43.0 (#2047), replacing the v0.4 custom MXFP4
+  kernels; wide passes use up to 16,384 rows with partial mapping.
+* Patch 0001 adds MXFP8 dense decode GEMV, the type-43 MXFP8 dense
+  matrix-core path in `ds41_dense_f16` (E4M3 values + E8M0 scales decoded into
+  exact FP16 WMMA weights), the MXFP8 indexer path and `ds41_v41_logit_margin`.
+* Patch 0003 keeps the shared `dense_f16` pair projection and 2,048-row
+  narrow batch default; patch 0004 carries the native F32 router path.
 
 `config/model-profiles.json` exposes the mixed profiles (`flash`,
 `flash-uncensored`, `high`, `high-uncensored`) and the fixed-context native
@@ -307,42 +315,37 @@ read CPU, 0.63 us/row dequantise, 0.00 ms host wait.
 
 ## 7. Wide prefill workspace lifecycle
 
-A prompt longer than `PREFILL_BATCH` (2,048) needs extra decoder rows: about
-1.37 GiB (1,468,071,936 B) of GPU-mapped tail pages plus pinned host rows. The
-state machine is owned by `WidePrefill` in `runner.cpp`, backed by
-`prepare_wide`, `ds41_decoder_map_wide` and `ds41_decoder_release_wide`.
+A prompt longer than `PREFILL_BATCH` (2,048) can run in wider passes up to
+16,384 rows (upstream #2047). The wide rows live in a reserved address range;
+only the rows the prompt needs are mapped with `hipMemCreate`/`hipMemMap`
+(upstream partial mapping): about 2.1 GiB for a 4K prompt, up to ~9.5 GiB
+(9,358–9,574 MiB measured at 32K–1M context) for a >=16K prompt. The mapping is
+released when the prompt ends, and `WidePrefill` in `runner.cpp` permits one
+owner session at a time.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Prepared: prepare_wide at make_activations, host still empty
-    Prepared --> Mapped: WidePrefill::Acquire, then MapWideScratch view switch
-    Mapped --> Mapped: next turn of the same session, no remap
-    Mapped --> Prepared: idle over 30 min, or a later Acquire needs the room
-    Prepared --> Refused: Acquire found no room
-    Refused --> Prepared: prompt ends, refusal cleared
-    Prepared --> [*]: shutdown
+    [*] --> Narrow
+    Narrow --> Mapped: Acquire(remaining), MapWideScratch(remaining)
+    Mapped --> Narrow: prompt end -> release + Store::Restore
+    Narrow --> Refused: Acquire found no room
+    Refused --> Narrow: prompt ends, refusal cleared
 ```
 
 Rules encoded in the state machine:
 
-* `WidePrefill::Prewarm` runs when the first session is bound, before the
-  expert cache is seeded, so page creation happens while the host is empty.
-  This is the change that took the first map from 124,731.021964 ms to
-  0.055 ms.
-* Consecutive agent turns on the same slot keep the mapping; `End()` no longer
-  releases it.
-* `last_used_` plus `kWidePrefillRetention` (30 minutes) bounds the idle
-  lifetime.
-* A session whose acquire failed is refused for the rest of its prompt, so a
-  transient pressure episode cannot make it release the cache every turn.
-* `kWidePrefillMarginBytes` (512 MiB) is carried on top of
-  `WideScratchBytes() + store->FloorBytes()` when deciding whether room
-  exists.
-
-Before patch 0003 the rows were unmapped after every prefill (`unmap_ms`
-23–120) and recreated on the next long prompt.
-
----
+* `WidePrefill::Acquire` computes `Session::WideScratchBytes(remaining)`, makes
+  room through `Store::Release` when host available is below
+  `bytes + FloorBytes + 512 MiB`, and maps the prompt-sized rows.
+* BlackRiver always attempts the wide pass for a prompt that wants one:
+  upstream's `Worthwhile` gate skipped it on cache-heavy models and cost ~30%
+  of 4K Flash prefill (and ~40% on Native) on the reference host.
+* `WidePrefill::End` unmaps and calls `Store::Restore()` so the expert cache
+  regrows; `Idle` clears refusals. `tools/memory_budget.py` reserves the 9.5 GiB
+  worst case so this does not consume RuntimeAdmission headroom.
+* The v0.4 persistent prewarm/30-minute retention (`prepare_wide`,
+  `WidePrefill::Prewarm`) was superseded by upstream partial mapping;
+  mapping a 4K prompt measured 0.14–0.57 s on this host.
 
 ## 8. DSpark propose / verify loop
 
@@ -388,7 +391,7 @@ Details that matter:
   speculation disabled. Sampled output is not claimed to be distributionally
   equivalent; see [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
-Patch 0025 adds adaptive draft depth: `ds41_v41_logit_margin` computes each
+Patch 0004 adds adaptive draft depth: `ds41_v41_logit_margin` computes each
 draft row's top1–top2 finite logit gap, the drafter returns it with the learned
 acceptance head output, and the session's width policy multiplies confidence by
 a margin factor and by target expert-cache residency

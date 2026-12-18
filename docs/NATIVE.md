@@ -1,4 +1,6 @@
-# Native-precision backbone (v0.4)
+# Native-precision backbone (v0.4; v0.5 rebase noted)
+
+> **v0.5 note.** The native backbone now runs on upstream Gufo 0.43.0 with the four-patch BlackRiver series (0001–0004). Upstream #2047's `Format<39>`/`routed_f16` MXFP4 kernels replace the custom v0.4 MXFP4 kernels; the native checkpoint was re-validated (load, greedy answers, 256K/1M context, retrieval, LoRA, vision/tools/streaming). Adapters now use upstream request-scoped LoRA (`--lora`, `/lora-adapters`, request `lora` field) instead of the retired custom `DS41_LORA` runtime; the old `DS41_LORA_TRACE`/custom tests below are historical. Current results are in `reports/0028-v05-gufo-043-migration.md` and `docs/VALIDATION.md`.
 
 The v0.4 branch adds a second backbone: the official
 `deepseek-ai/DeepSeek-V4.1-Flash-1214` weights, repacked **bit-for-bit** into a

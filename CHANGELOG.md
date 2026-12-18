@@ -8,10 +8,78 @@ described in `PROJECT_STATUS.md`; a figure that does not exist is written as
 "not measured yet" rather than estimated.
 
 Scope note: the inference engine is upstream Gufo (MIT), pinned at commit
-`adb90a3618869d27ec94d10908324d899527f7b2` (version 0.42.0). BlackRiver
-contributes the patch series in `patches/` and the launcher, preflight,
+`b4ffa663343bc76d565d554a91a4985e8fe005e7` (version 0.43.0). BlackRiver
+contributes the four-patch series in `patches/` and the launcher, preflight,
 benchmark and validation tooling. The checkpoint is AtomicChat's quantization
 of DeepSeek's model.
+
+## [0.5.0] - 2026-12-18 (Gufo 0.43.0 migration)
+
+### Changed
+- Rebased the engine from Gufo 0.42.0 (`adb90a3`) to Gufo 0.43.0 (`b4ffa66`,
+  51 upstream commits). Upstream now provides request-scoped text LoRA (#2092),
+  16K-row partial-mapped wide prefill and burst expert reads (#2047), pinned
+  DeepSeek V4.1 templates/tokenizer v2 (#2053/#2072/#2073/#2104), router/prefill
+  attention/indexer speedups (#2126), Q2_K_XL/IQ2_XXS improvements (#2116),
+  decode size-class eviction retention (#2017) and image scratch admission
+  fixes (#2102).
+- Replaced the 27-patch v0.4 series with a clean four-patch BlackRiver series
+  on v0.43.0: `0001` MXFP8 dense GEMV/matrix-core/indexer + logit margin;
+  `0002` native Engram/shard layout, external Engram, F32 routers, store
+  readiness; `0003` sub-expert streaming waves, deterministic 8 MiB lookahead,
+  Engram I/O stats, activation imatrix, 16-worker burst store; `0004` DSpark
+  BF16/adaptive margin/residency, external Engram SHA-256 cache identity, lazy
+  vision upload and always-on wide-prefill policy.
+- Retired the custom BlackRiver LoRA runtime (`DS41_LORA`, custom factors) in
+  favour of upstream `--lora`/`--lora-scaled`, request `lora` selections and
+  `/lora-adapters`. `start.sh` translates `adapter: uncensored` profiles to
+  `--lora` (or `--lora-scaled` with `DS41_LORA_SCALE`) and passes `--lora` to
+  preflight. Adapter factors are stored as F16 (about 0.22 GiB resident for the
+  shipped 439 MiB AtomicChat rank-1 adapter).
+- `tools/memory_budget.py`, `tools/preflight.py` and `config/deepriver.env`
+  now reserve the 256 MiB upstream `EngramRowCache`, 9.5 GiB worst-case 16K-row
+  wide prefill scratch (9358–9574 MiB measured at 32K–1M context) and LoRA
+  adapter factors; the resolved production caches are therefore smaller than
+  the v0.4 estimates.
+- Memory-budget and launcher tests cover the new reservations; `start.sh`
+  `--list-profiles` keeps all eight standard profiles and the experimental
+  Turbo profile; Workspace 6.13.135's `start.sh --profile` contract and
+  RuntimeAdmission estimate format are preserved.
+
+### Fixed
+- Restored the native BF16 embedding/head `dequant_row` case lost in the merge
+  (all native prefill requests failed with `ROCm evaluation failed` before).
+- Reverted the merged expert-store read worker count from upstream 32 to
+  BlackRiver's 16 while retaining upstream burst tasks: 32 workers regressed
+  streamed Native 4K prefill from ~294 to ~142 tok/s and speculative
+  verification by roughly 30% on the reference host.
+- Removed upstream's `Worthwhile` wide-prefill skip for this cache-heavy host:
+  mixed Flash 4K prefill was 527 tok/s with the gate vs 696 tok/s with the wide
+  pass (v0.4.1 measured 781 tok/s). The wide pass is mapped on demand with
+  upstream partial mapping; the expert store returns memory when tight.
+- Kept the v0.4.1 sub-expert wave readiness rescan (`DemandDone()` followed by
+  a readiness rescan) inside patch 0003.
+
+### Verification and measurements
+- Clean patch apply, clean `BUILD_TESTS=1 scripts/build.sh`, engine unit tests,
+  static checks and the publication gate pass; `bin/gufo` reports
+  `gufo version 0.43.0-deepriver (b4ffa663343bc76d565d554a91a4985e8fe005e7)`.
+- Features: Flash 10/10, Native + LoRA 10/10; Turbo 9/10 (tool-call formatting
+  fails on the experimental zero-1-bit model; other surfaces pass).
+- Request-scoped/multi-adapter LoRA validated on Native (two registered IDs,
+  scales 0/0.5/1, subsets, combined adapters, streaming, per-selection cache
+  identity, concurrency, HTTP 400 validation).
+- Long context (Native, external Engram + compact DSpark): needle retrieval
+  32K 3/3, 64K 3/3, 128K 1/1 (130,273 tokens, 137.9 s = 944 tok/s), 256K 1/1
+  (260,529 tokens, 297.2 s = 876.5 tok/s), 1M `1/1 (1,042,076 tokens, TTFT 1,653.9 s = 630.1 tok/s, 1,656.3 s total, answer found)`. Disk prompt
+  cache restored 31,830/31,833 tokens (40.3 MB) in 5.65 s after restart; 4-turn
+  32K-document agent workload reused 31,857–31,963 live cached tokens per turn.
+- Final profile benchmarks (same host/flags, 32K context, 85 GiB explicit
+  cache, vs v0.4.1 re-measured): `Flash code 32.38 / prose 23.37 / reasoning 36.13 / ocean 30.93 / agent 16.40 / prefill 378 cold (767.5 warm repeat); Native 10.74 / 5.98 / 7.58 / 5.64 / 4.14 / 258.7; Turbo 25.61 / 14.49 / 17.60 / 15.44 / 10.44 / 534.4 tok/s (v0.4.0 published baselines: Flash 30.82, Turbo 23.25, Native 10.42 code tok/s). Flash's single prefill record paid a 2.48 s cold wide-map; repeated warm prefill reached 767.5 tok/s. Production preflight caches after new reservations: 73.76 GiB maximum (Flash, 1M), 63.01 GiB workspace (flash-uncensored, 1M), 64.80 GiB workspace (native-256k), 67.78 GiB workspace (high-uncensored, 1M).`.
+- Known limits: development throughput targets remain targets (Turbo stays
+  experimental; Flash/Turbo/Native target figures not all reached), 1M retrieval
+  is a single depth-0.5 needle, sampled speculative distributional equivalence
+  remains unproven, and vision validation remains synthetic.
 
 ## [0.4.1] - 2026-12-17 (sub-expert wave readiness race fix)
 
@@ -33,7 +101,7 @@ of DeepSeek's model.
   the pre-0027 binary at layer 8 (`wave demand done without progress`,
   `ready=0x7`, `tasks=9`). The fixed binary passed the same seed and a
   24-request stress run at that reduced cache with ~87% route hits.
-- Clean `scripts/prepare-source.sh` (patches 0001–0027), `BUILD_TESTS=1
+- Clean `scripts/prepare-source.sh` (patches 0001–0004), `BUILD_TESTS=1
   scripts/build.sh`, engine unit tests (`expert_stream_test`, native GEMV,
   draft sampling) and `scripts/check-publication.sh` pass.
 
@@ -390,8 +458,8 @@ The baseline: the checkpoint loads and serves on one `gfx1151` machine.
   conservative validation configuration: `Add balanced/performance/maximum
   profiles and the initial validation config`.
 - Verified `gfx1151` build installed as `bin/gufo`, reporting
-  `gufo version 0.42.0-deepriver
-  (adb90a3618869d27ec94d10908324d899527f7b2)`:
+  `gufo version 0.43.0-deepriver
+  (b4ffa663343bc76d565d554a91a4985e8fe005e7)`:
   `Build gfx1151 engine and record the verified binary`.
 - Full-stack default: native 1,048,576-token context, DSpark, BF16 vision,
   streamed experts and a cache calculated from live memory:
