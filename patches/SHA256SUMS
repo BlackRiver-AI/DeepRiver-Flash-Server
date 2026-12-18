@@ -2,3 +2,4 @@
 e814a6523c643ac3b4a1ab63704a7ffe1012c18bf01dc3ddc452e91cff9b60aa  0002-native-engram-shard-layout-and-store.patch
 62837a138d588289cbee1364d026699e58a986b280341b3ee799665f926f3180  0003-streaming-waves-and-wide-prefill.patch
 8b00d9ee69a427e92f959cea9554ae3ea6dded7f18c20ca548f01aa72ab9cd1e  0004-dspark-session-and-engram-identity.patch
+6a91fb78688a9cf93e6351a9aef124b5782b13591b363eeef2225e724eb68af6  0005-deepseek-construct-hook.patch

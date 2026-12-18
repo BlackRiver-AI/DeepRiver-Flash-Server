@@ -1,0 +1,74 @@
+--- a/src/models/deepseek41flash/chat_template.cpp
++++ b/src/models/deepseek41flash/chat_template.cpp
+@@ -3,6 +3,8 @@
+ #include <algorithm>
+ #include <cstddef>
+ #include <cstdint>
++#include <cstdlib>
++#include <fstream>
+ #include <gufo/ext/sha256.hpp>
+ #include <iterator>
+ #include <span>
+@@ -57,6 +59,36 @@
+   return crypto::Sha256Hex({begin, value.size()});
+ }
+ 
++// DEEPRIVER_CONSTRUCT (read once per process): path to a working-protocol text file
++// prepended to the first system turn of every DeepSeek V4.1 chat render. Unset =
++// stock render; set but unreadable/empty fails loudly at render time. The compiled
++// formatter replaces the jinja template, so this is the DeepRiver equivalent of the
++// osmos OSMOS_CONSTRUCT / crucible CRUCIBLE_CONSTRUCT hooks (gt-v4.1 always-on).
++std::string LoadConstruct() {
++  const char* path = std::getenv("DEEPRIVER_CONSTRUCT");
++  if (path == nullptr || *path == '\0')
++    return {};
++  std::ifstream in(path, std::ios::binary);
++  if (!in)
++    throw std::invalid_argument(
++        std::string("DEEPRIVER_CONSTRUCT is set but its file cannot be read: ") +
++        path);
++  std::string text((std::istreambuf_iterator<char>(in)),
++                   std::istreambuf_iterator<char>());
++  while (!text.empty() &&
++         (text.back() == '\n' || text.back() == '\r'))
++    text.pop_back();
++  if (text.empty())
++    throw std::invalid_argument(
++        std::string("DEEPRIVER_CONSTRUCT file is empty: ") + path);
++  return text;
++}
++
++const std::string& ConstructText() {
++  static const std::string text = LoadConstruct();
++  return text;
++}
++
+ void AssignError(std::string* error_msg, std::string message) {
+   if (error_msg != nullptr) {
+     *error_msg = std::move(message);
+@@ -368,13 +400,23 @@
+   const bool insert_system =
+       !tools.empty() && (messages.empty() || !is_system(messages[0].role));
+   const bool markers = options.release == TemplateRelease::k1214;
++  const std::string& construct = ConstructText();
++  const bool has_construct = !construct.empty();
+ 
+   std::string output(kBos);
+-  if (thinking || insert_system ||
++  if (thinking || insert_system || has_construct ||
+       (!messages.empty() && is_system(messages[0].role)))
+     output.append(kSystem);
+-  if (thinking)
++  if (thinking) {
+     AppendEffortPrompt(output, options.reasoning_effort);
++    if (has_construct) {
++      output.append(construct);
++      output.append("\n\n");
++    }
++  } else if (has_construct) {
++    output.append(construct);
++    output.append("\n\n");
++  }
+   if (insert_system) {
+     output.append("\n\n");
+     AppendToolsPrompt(output, tools, content_spans);
