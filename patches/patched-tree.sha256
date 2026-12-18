@@ -3376,7 +3376,6 @@ d365a5263fb4391c7b81d11c13459c386c9128ad2e86dffcbd5cbadd46df04f3  ./tools/ci/rev
 255d05555f22fe0b804dbf31a6ebf39a3573f5552d152a1a9158dca55081cc6c  ./tools/ci/review-risk.py
 d9297713ab29207b88b4b3716a141c564c721019a79515b538e3b79b29a2d6ad  ./tools/ci/source-layout.json
 8179a4f3c246ba93de9e42b52e2c23081bbf44bf1804a8b3c7210dfbc2afb2ed  ./tools/expert_stream/README.md
-318399b2345b873c5350048524e03ee70e8643b1a9f59aacba692dc278029ee3  ./tools/expert_stream/__pycache__/expert_trace.cpython-314.pyc
 9ec4ef41ee116051657a1cd47c8a2dbeb611d4b9ee06bd558b98985b2a2934eb  ./tools/expert_stream/evict_sim.py
 3e64631bb5509cfeb810e5cab6251db3a54832703a66131a338105880bc65769  ./tools/expert_stream/expert_trace.py
 8454a48832097f01a4bef92bf810ae10f84e51ef21c32e56165c1240a6d90644  ./tools/expert_stream/prefetch_sim.py
